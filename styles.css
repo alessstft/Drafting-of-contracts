@@ -617,8 +617,8 @@ input[type="checkbox"] {
 
 .col-check { width: 36px; }
 .col-row { width: 56px; }
-.col-price { width: 88px; white-space: nowrap; }
-.col-program { min-width: 290px; }
+.col-price { width: 96px; white-space: nowrap; }
+.col-program { min-width: 330px; }
 
 .name-cell {
   font-weight: 600;
@@ -633,6 +633,18 @@ input[type="checkbox"] {
   font-size: 11px;
 }
 
+.program-entries {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.program-entry {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .program-select {
   width: 100%;
   max-width: 450px;
@@ -644,6 +656,46 @@ input[type="checkbox"] {
   font-size: 11.5px;
   line-height: 1.35;
   outline: none;
+}
+
+.program-entry .program-select {
+  flex: 1;
+  max-width: none;
+  min-width: 0;
+}
+
+.program-remove {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 6px;
+  background: #f3f4f6;
+  color: var(--ink-soft);
+  font-size: 16px;
+  line-height: 1;
+  display: grid;
+  place-items: center;
+  padding: 0;
+}
+
+.program-remove:hover {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.add-program-btn {
+  margin-top: 7px;
+  padding: 2px 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.add-program-btn:hover {
+  text-decoration: underline;
 }
 
 .program-select:focus {

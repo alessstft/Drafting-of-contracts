@@ -28,6 +28,8 @@
     readTokens: { template: 0, programs: 0, listeners: 0 },
     templateInfo: null,
     programs: null,
+    applicationPrograms: [],
+    programNames: [],
     listeners: null,
     sheetNames: [],
     sheetName: null,
@@ -133,6 +135,8 @@
     }
     state.templateInfo = null;
     state.programs = null;
+    state.applicationPrograms = [];
+    state.programNames = [];
     state.listeners = null;
     state.sheetNames = [];
     state.sheetName = null;
@@ -204,6 +208,8 @@
 
       state.templateInfo = info;
       state.programs = programs;
+      state.programNames = listenerData.programNames || [];
+      state.applicationPrograms = Core.resolveApplicationPrograms(programs, state.programNames);
       state.listeners = listenerData.listeners;
       state.sheetNames = listenerData.sheetNames;
       state.sheetName = listenerData.sheetName;
@@ -218,9 +224,10 @@
         const match = Core.matchProgramResult(programs, listener.programRaw);
         return {
           listener,
-          program: match.program,
-          needsChoice: !match.program,
-          matchMessage: match.message,
+          entries: [{
+            program: match.program,
+            rawQuery: match.program ? null : listener.programRaw
+          }],
           selected: true
         };
       });
@@ -244,6 +251,9 @@
     statsRow.innerHTML = '';
     const chips = [
       { label: 'программ в КП', value: state.programs.length },
+      ...(state.applicationPrograms.length
+        ? [{ label: 'программ из заявки', value: state.applicationPrograms.length }]
+        : []),
       { label: 'слушателей', value: state.listeners.length },
       { label: 'лист заявки', value: state.sheetName || '—' }
     ];
@@ -257,13 +267,74 @@
       statsRow.appendChild(span);
     }
 
-    // Таблица слушателей
+    renderListenersRows();
+  }
+
+  function programKey(program) {
+    return program ? program.number + '|' + program.fullName : '';
+  }
+
+  function rowNeedsChoice(row) {
+    return row.entries.some(entry => !entry.program);
+  }
+
+  function rowTotalPrice(row) {
+    if (!row.entries.length) return null;
+    let totalKopecks = 0;
+    for (const entry of row.entries) {
+      if (!entry.program) return null;
+      totalKopecks += Math.round(Number(entry.program.price) * 100);
+    }
+    return totalKopecks / 100;
+  }
+
+  function appendProgramOptions(select, row, currentEntry) {
+    const placeholder = document.createElement('option');
+    placeholder.value = '';
+    placeholder.textContent = '— выберите программу —';
+    select.appendChild(placeholder);
+
+    const usedByOthers = new Set(
+      row.entries
+        .filter(entry => entry !== currentEntry && entry.program)
+        .map(entry => programKey(entry.program))
+    );
+    const applicationKeys = new Set(state.applicationPrograms.map(programKey));
+
+    function makeOption(program) {
+      const programIndex = state.programs.indexOf(program);
+      if (programIndex === -1) return null;
+      const option = document.createElement('option');
+      option.value = String(programIndex);
+      const shortPrefix = program.shortName ? program.shortName + ' · ' : '';
+      option.textContent = `${shortPrefix}${program.fullName} — ${Core.formatMoneyPlain(program.price)} руб.`;
+      option.disabled = usedByOthers.has(programKey(program));
+      return option;
+    }
+
+    function addGroup(label, list) {
+      if (!list.length) return;
+      const group = document.createElement('optgroup');
+      group.label = label;
+      for (const program of list) {
+        const option = makeOption(program);
+        if (option) group.appendChild(option);
+      }
+      if (group.children.length) select.appendChild(group);
+    }
+
+    addGroup('Из заявки', state.applicationPrograms);
+    const otherPrograms = state.programs.filter(p => !applicationKeys.has(programKey(p)));
+    addGroup(state.applicationPrograms.length ? 'Остальные программы из КП' : 'Программы из КП', otherPrograms);
+  }
+
+  function renderListenersRows() {
     listenersBody.innerHTML = '';
     state.rows.forEach((row, rowIndex) => {
       const tr = document.createElement('tr');
       tr.dataset.index = String(rowIndex);
       if (!row.selected) tr.classList.add('is-unselected');
-      if (row.needsChoice) tr.classList.add('has-warning');
+      if (rowNeedsChoice(row)) tr.classList.add('has-warning');
 
       // Чекбокс
       const tdCheck = document.createElement('td');
@@ -305,63 +376,97 @@
       tdBirth.textContent = row.listener.birthDate;
       tr.appendChild(tdBirth);
 
-      // Программа
+      // Программы (можно добавить несколько)
       const tdProgram = document.createElement('td');
       tdProgram.className = 'col-program';
-      const select = document.createElement('select');
-      select.className = 'program-select';
-      select.setAttribute('aria-label', 'Программа для ' + row.listener.fullName);
+      const entriesWrap = document.createElement('div');
+      entriesWrap.className = 'program-entries';
 
-      const placeholder = document.createElement('option');
-      placeholder.value = '';
-      placeholder.textContent = '— выберите программу из КП —';
-      select.appendChild(placeholder);
+      row.entries.forEach((entry, entryIndex) => {
+        const entryRow = document.createElement('div');
+        entryRow.className = 'program-entry';
 
-      state.programs.forEach((program, programIndex) => {
-        const option = document.createElement('option');
-        option.value = String(programIndex);
-        option.textContent = `${program.fullName} — ${Core.formatMoneyPlain(program.price)} руб.`;
-        select.appendChild(option);
+        const select = document.createElement('select');
+        select.className = 'program-select';
+        select.setAttribute('aria-label', `Программа ${entryIndex + 1} для ${row.listener.fullName}`);
+        appendProgramOptions(select, row, entry);
+        if (entry.program) {
+          const programIndex = state.programs.indexOf(entry.program);
+          select.value = programIndex >= 0 ? String(programIndex) : '';
+        } else {
+          select.value = '';
+        }
+        select.addEventListener('change', () => {
+          if (select.value === '') {
+            entry.program = null;
+          } else {
+            entry.program = state.programs[Number(select.value)];
+            entry.rawQuery = null;
+          }
+          renderListenersRows();
+          updateGenerateState();
+        });
+        entryRow.appendChild(select);
+
+        if (row.entries.length > 1) {
+          const removeBtn = document.createElement('button');
+          removeBtn.type = 'button';
+          removeBtn.className = 'program-remove';
+          removeBtn.title = 'Убрать программу';
+          removeBtn.setAttribute('aria-label', 'Убрать программу');
+          removeBtn.textContent = '×';
+          removeBtn.addEventListener('click', () => {
+            row.entries.splice(entryIndex, 1);
+            renderListenersRows();
+            updateGenerateState();
+          });
+          entryRow.appendChild(removeBtn);
+        }
+
+        entriesWrap.appendChild(entryRow);
       });
 
-      if (row.program) {
-        select.value = String(state.programs.indexOf(row.program));
-      } else {
-        select.value = '';
-      }
+      tdProgram.appendChild(entriesWrap);
+
+      const addBtn = document.createElement('button');
+      addBtn.type = 'button';
+      addBtn.className = 'add-program-btn';
+      addBtn.textContent = '+ Добавить программу';
+      addBtn.addEventListener('click', () => {
+        row.entries.push({ program: null, rawQuery: null });
+        renderListenersRows();
+        updateGenerateState();
+        const selects = listenersBody.querySelectorAll(`tr[data-index="${rowIndex}"] .program-select`);
+        const lastSelect = selects[selects.length - 1];
+        if (lastSelect) lastSelect.focus();
+      });
+      tdProgram.appendChild(addBtn);
 
       const note = document.createElement('span');
       note.className = 'program-note';
-      note.hidden = !row.needsChoice;
-      if (row.needsChoice) {
-        note.textContent = `В заявке: «${row.listener.programRaw}» — выберите точный вариант из КП.`;
+      const unresolvedWithQuery = row.entries.find(entry => !entry.program && entry.rawQuery);
+      if (unresolvedWithQuery) {
+        note.hidden = false;
+        note.textContent = `В заявке: «${unresolvedWithQuery.rawQuery}» — выберите точный вариант из КП.`;
+      } else if (rowNeedsChoice(row)) {
+        note.hidden = false;
+        note.textContent = 'Выберите программу из списка.';
+      } else {
+        note.hidden = true;
       }
-
-      select.addEventListener('change', () => {
-        if (select.value === '') {
-          row.program = null;
-          row.needsChoice = true;
-        } else {
-          row.program = state.programs[Number(select.value)];
-          row.needsChoice = false;
-        }
-        tr.classList.toggle('has-warning', row.needsChoice);
-        note.hidden = !row.needsChoice;
-        if (row.needsChoice) {
-          note.textContent = `В заявке: «${row.listener.programRaw}» — выберите точный вариант из КП.`;
-        }
-        priceCell.textContent = row.program ? Core.formatMoneyPlain(row.program.price) + ' ₽' : '—';
-        updateGenerateState();
-      });
-
-      tdProgram.appendChild(select);
       tdProgram.appendChild(note);
       tr.appendChild(tdProgram);
 
-      // Стоимость
+      // Стоимость (сумма по всем программам слушателя)
       const priceCell = document.createElement('td');
       priceCell.className = 'price-cell';
-      priceCell.textContent = row.program ? Core.formatMoneyPlain(row.program.price) + ' ₽' : '—';
+      const total = rowTotalPrice(row);
+      priceCell.textContent = total !== null ? Core.formatMoneyPlain(total) + ' ₽' : '—';
+      if (total !== null && row.entries.length > 1) {
+        priceCell.title = row.entries
+          .map(entry => Core.formatMoneyPlain(entry.program.price))
+          .join(' + ');
+      }
       tr.appendChild(priceCell);
 
       listenersBody.appendChild(tr);
@@ -396,7 +501,7 @@
     const numberOk = contractNumberInput.value.trim().length > 0;
     const dateCheck = getValidDate();
     const selectedRows = state.rows.filter(r => r.selected);
-    const noProgram = selectedRows.some(r => !r.program);
+    const noProgram = selectedRows.some(r => rowNeedsChoice(r));
 
     contractNumberInput.classList.toggle('is-invalid', !numberOk);
     contractDateInput.classList.toggle('is-invalid', !dateCheck.ok);
@@ -422,7 +527,13 @@
     } else {
       const count = selectedRows.length;
       const word = count === 1 ? 'договор' : count < 5 ? 'договора' : 'договоров';
-      hint = `Будет сформировано: ${count} ${word}`;
+      let totalKopecks = 0;
+      for (const row of selectedRows) {
+        for (const entry of row.entries) {
+          totalKopecks += Math.round(Number(entry.program.price) * 100);
+        }
+      }
+      hint = `Будет сформировано: ${count} ${word} · сумма ${Core.formatMoneyPlain(totalKopecks / 100)} ₽`;
     }
 
     generateBtn.disabled = !enabled;
@@ -438,7 +549,7 @@
       return;
     }
     const selectedRows = state.rows.filter(r => r.selected);
-    if (!selectedRows.length || selectedRows.some(r => !r.program)) {
+    if (!selectedRows.length || selectedRows.some(r => rowNeedsChoice(r))) {
       updateGenerateState();
       return;
     }
@@ -458,10 +569,15 @@
       for (const row of selectedRows) {
         const contractNumber = Core.incrementContractNumber(baseNumber, offset);
         offset += 1;
+        const rowPrograms = row.entries.map(entry => entry.program);
+        const rowTotalKopecks = row.entries.reduce(
+          (sum, entry) => sum + Math.round(Number(entry.program.price) * 100),
+          0
+        );
         const blob = await Core.fillContractDocx(
           state.buffers.template,
           row.listener,
-          row.program,
+          rowPrograms,
           {
             contractNumber,
             contractDate: dateCheck.date,
@@ -475,7 +591,8 @@
           filename: Core.buildOutputFilename(contractNumber, row.listener.fullName),
           contractNumber,
           listener: row.listener,
-          program: row.program
+          programs: rowPrograms,
+          totalPrice: rowTotalKopecks / 100
         });
       }
       state.results = results;
@@ -514,7 +631,11 @@
       const meta = document.createElement('div');
       meta.className = 'result-item__meta';
       const dateText = Core.formatDateDotted(getValidDate().date || state.templateInfo.date);
-      meta.textContent = `№ ${result.contractNumber} от ${dateText} · ${result.program.fullName} · ${Core.formatMoneyPlain(result.program.price)} руб. · ${formatBytes(result.blob.size)}`;
+      const programs = result.programs || [];
+      const programsSummary = programs.length === 1
+        ? programs[0].fullName
+        : `Программ: ${programs.length} (${programs.map(p => p.shortName || p.fullName).join(', ')})`;
+      meta.textContent = `№ ${result.contractNumber} от ${dateText} · ${programsSummary} · ${Core.formatMoneyPlain(result.totalPrice)} руб. · ${formatBytes(result.blob.size)}`;
       info.appendChild(name);
       info.appendChild(meta);
       item.appendChild(info);

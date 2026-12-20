@@ -375,6 +375,27 @@
     return result.program;
   }
 
+  function resolveApplicationPrograms(programs, names) {
+    const result = [];
+    const seen = new Set();
+    const add = p => {
+      if (!p) return;
+      const key = p.number + '|' + normalizeProgramName(p.fullName);
+      if (seen.has(key)) return;
+      seen.add(key);
+      result.push(p);
+    };
+    for (const rawName of names || []) {
+      const match = matchProgramResult(programs, rawName);
+      if (match.program) {
+        add(match.program);
+      } else {
+        for (const candidate of match.candidates || []) add(candidate);
+      }
+    }
+    return result;
+  }
+
   // -----------------------------------------------------------------------
   // XML/DOCX helpers
   // -----------------------------------------------------------------------
@@ -838,8 +859,58 @@
     if (!listeners.length) {
       throw new ContractFillError('В заявке не найдено ни одного заполненного слушателя');
     }
+
+    // Собираем список программ из заявки: из выбранных значений слушателей
+    // и из локальных именованных диапазонов (например, «Список» на листе программ).
+    const programNames = [];
+    const seenProgramNames = new Set();
+    const headerLike = new Set([
+      'фио', 'снилс', 'должность', 'дата рождения', 'дата проверки знаний',
+      'паспортные данные', 'эл. почта', 'наименование организации', 'инн организации'
+    ]);
+    function addProgramName(raw) {
+      if (raw == null) return;
+      const name = String(raw).replace(/\s+/g, ' ').trim();
+      if (!name || name.length < 4) return;
+      const low = name.toLowerCase();
+      if (headerLike.has(low)) return;
+      if (low.startsWith('выберите программу') || low.includes('наименование программы') ||
+          low.includes('сокращенное наименование') || low.startsWith('стоимость обучения')) return;
+      const key = normalizeProgramName(name);
+      if (!key || seenProgramNames.has(key)) return;
+      seenProgramNames.add(key);
+      programNames.push(name);
+    }
+
+    for (const listener of listeners) addProgramName(listener.programRaw);
+
+    const definedNames = wb.Workbook && Array.isArray(wb.Workbook.Names) ? wb.Workbook.Names : [];
+    for (const defined of definedNames) {
+      const ref = defined && defined.Ref ? String(defined.Ref) : '';
+      if (!ref || ref.includes('[')) continue;
+      const m = ref.match(/^(?:'((?:[^']|'')+)'|([^!]+))!(.+)$/);
+      if (!m) continue;
+      const nameSheet = (m[1] ? m[1].replace(/''/g, "'") : m[2]).trim();
+      const targetSheet = wb.Sheets[nameSheet];
+      if (!targetSheet) continue;
+      try {
+        const range = XLSX.utils.decode_range(m[3].replace(/\$/g, ''));
+        const rStart = Math.max(range.s.r, 0);
+        const rEnd = Math.min(range.e.r, 5000);
+        const cStart = Math.max(range.s.c, 0);
+        const cEnd = Math.min(range.e.c, 100);
+        for (let r = rStart; r <= rEnd; r++) {
+          for (let c = cStart; c <= cEnd; c++) {
+            const cell = targetSheet[XLSX.utils.encode_cell({ r, c })];
+            if (cell && typeof cell.v === 'string' && cell.v.trim()) addProgramName(cell.v);
+          }
+        }
+      } catch (e) { /* некорректный диапазон пропускаем */ }
+    }
+
     return {
       listeners,
+      programNames,
       sheetNames: wb.SheetNames,
       sheetName: sheetName && wb.Sheets[sheetName] ? sheetName : wb.SheetNames[0]
     };
@@ -885,13 +956,16 @@
     for (const node of nodes) removeElement(node);
   }
 
-  async function fillContractDocx(templateArrayBuffer, listener, program, options) {
+  async function fillContractDocx(templateArrayBuffer, listener, programsInput, options) {
     const opts = Object.assign({
       contractNumber: '',
       contractDate: null,
       keepHighlights: false,
       outputType: 'blob'
     }, options || {});
+
+    let programs = Array.isArray(programsInput) ? programsInput.filter(Boolean) : [programsInput];
+    if (!programs.length) throw new ContractFillError('Не выбрана ни одна программа');
 
     const zip = await JSZip.loadAsync(templateArrayBuffer);
     const file = zip.file('word/document.xml');
@@ -903,8 +977,9 @@
     const contractDate = opts.contractDate || extractTemplateDateFromDoc(doc);
     const genitiveFio = fioGenitive(listener.fullName);
     const sig = signatureName(listener.fullName);
-    const phrase = amountPhrase(program.price);
-    const costPlain = formatMoneyPlain(program.price);
+    const totalKopecks = programs.reduce((sum, p) => sum + toKopecksNumber(p.price), 0);
+    const totalAmount = totalKopecks / 100;
+    const phrase = amountPhrase(totalAmount);
     const dateDotted = formatDateDotted(contractDate);
     const dateLong = formatDateLong(contractDate);
 
@@ -1063,18 +1138,44 @@
         }
       }
       if (dataRowIdx === -1) throw new ContractFillError('В таблице расчёта стоимости не найдена строка с программой');
-      const row = calcTable.rows[dataRowIdx];
-      const values = ['1', program.fullName, costPlain, '1', costPlain];
-      for (let c = 0; c < 5; c++) {
-        const paras = byTag(row[c], 'p');
-        if (!paras.length) continue;
-        setParagraphText(paras[0], values[c]);
-        for (let i = 1; i < paras.length; i++) setParagraphText(paras[i], '');
+
+      // Если программ несколько — клонируем строку программы нужное число раз
+      // и вставляем перед строкой «Итого».
+      const trs = childrenByTag(calcTable.table, 'tr');
+      const dataTr = trs[dataRowIdx];
+      let totalTr = null;
+      for (const tr of trs) {
+        for (const cell of childrenByTag(tr, 'tc')) {
+          for (const p of byTag(cell, 'p')) {
+            if (getParagraphText(p).trim().startsWith('Итого:')) { totalTr = tr; break; }
+          }
+          if (totalTr) break;
+        }
+        if (totalTr) break;
+      }
+      if (!totalTr) throw new ContractFillError('В таблице расчёта стоимости не найдена строка «Итого»');
+      for (let i = 1; i < programs.length; i++) {
+        totalTr.parentNode.insertBefore(dataTr.cloneNode(true), totalTr);
+      }
+
+      const rowsAfter = tableRows(calcTable.table);
+      for (let i = 0; i < programs.length; i++) {
+        const program = programs[i];
+        const row = rowsAfter[dataRowIdx + i];
+        if (!row || row.length < 5) continue;
+        const costPlain = formatMoneyPlain(program.price);
+        const values = [String(i + 1), program.fullName, costPlain, '1', costPlain];
+        for (let c = 0; c < 5; c++) {
+          const paras = byTag(row[c], 'p');
+          if (!paras.length) continue;
+          setParagraphText(paras[0], values[c]);
+          for (let pi = 1; pi < paras.length; pi++) setParagraphText(paras[pi], '');
+        }
       }
 
       // Строка «Итого».
       let totalPara = null;
-      for (const r of calcTable.rows) {
+      for (const r of tableRows(calcTable.table)) {
         for (const cell of r) {
           for (const p of byTag(cell, 'p')) {
             if (getParagraphText(p).trim().startsWith('Итого:')) { totalPara = p; break; }
@@ -1150,6 +1251,7 @@
     normalizeProgramName,
     matchProgramResult,
     matchProgram,
+    resolveApplicationPrograms,
     readProgramsFromDocx,
     // Заявка
     parsePassport,
