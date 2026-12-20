@@ -1,0 +1,266 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'none'; form-action 'none'; object-src 'none'; base-uri 'self'">
+  <title>Договоры для физлиц — автозаполнение шаблона</title>
+  <meta name="description" content="Автозаполнение шаблона договора для физического лица данными из заявки и коммерческого предложения. Файлы обрабатываются только в браузере.">
+  <link rel="icon" href="./favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="container topbar__inner">
+      <a class="brand" href="./" aria-label="Договоры для физлиц — на главную">
+        <span class="brand__mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M7 3.5h7l4 4V20a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 6 20V5a1.5 1.5 0 0 1 1-1.5Z"/>
+            <path d="M14 3.5V8h4"/>
+            <path d="M9 12h6M9 15.5h6M9 19h3.5"/>
+          </svg>
+        </span>
+        <span class="brand__text">
+          <strong>Договоры для физлиц</strong>
+          <span>автозаполнение шаблона</span>
+        </span>
+      </a>
+      <div class="privacy-pill" title="Файлы обрабатываются локально в браузере и не отправляются на сервер">
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="4.5" y="10.5" width="15" height="10" rx="2.2"/>
+          <path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/>
+        </svg>
+        <span>Файлы не покидают браузер</span>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <section class="hero">
+      <span class="eyebrow">АНО ДПО «Академия подготовки кадров»</span>
+      <h1>Заполнение договора для физлица</h1>
+      <p class="hero__lead">
+        Загрузите шаблон договора, коммерческое предложение и заявку «Приложение ОТ» —
+        сайт подставит ФИО, паспортные данные, СНИЛС, программу и стоимость обучения.
+      </p>
+      <div class="hero__privacy">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 3 5 6v5.5c0 4.4 2.9 7.7 7 9.5 4.1-1.8 7-5.1 7-9.5V6l-7-3Z"/>
+          <path d="m9.2 12.1 1.9 1.9 3.7-3.9"/>
+        </svg>
+        <span>Данные не отправляются на сервер и не сохраняются после закрытия вкладки</span>
+      </div>
+    </section>
+
+    <section class="card" id="uploadSection">
+      <div class="section-head">
+        <span class="step-badge">1</span>
+        <div>
+          <h2>Загрузите три файла</h2>
+          <p>Перетащите документы в подходящие блоки или выберите их на компьютере.</p>
+        </div>
+      </div>
+
+      <div class="dropzones">
+        <div class="dropzone" data-key="template" tabindex="0" role="button" aria-label="Выбрать шаблон договора">
+          <input type="file" accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document" hidden>
+          <div class="dropzone__top">
+            <div class="dropzone__icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M7 3.5h7l4 4V20a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 6 20V5a1.5 1.5 0 0 1 1-1.5Z"/>
+                <path d="M14 3.5V8h4"/>
+                <path d="M9 12.5h6M9 16h4.5"/>
+              </svg>
+            </div>
+            <div class="dropzone__content">
+              <span class="dropzone__title">Шаблон договора</span>
+              <span class="dropzone__hint">.docx · бланк, в который подставляются данные</span>
+            </div>
+          </div>
+          <div class="dropzone__file" hidden>
+            <span class="file-badge">DOCX</span>
+            <span class="file-name"></span>
+            <span class="file-size"></span>
+            <button type="button" class="file-remove" aria-label="Убрать файл" title="Убрать файл">×</button>
+          </div>
+          <span class="dropzone__choose">Выбрать файл</span>
+        </div>
+
+        <div class="dropzone" data-key="programs" tabindex="0" role="button" aria-label="Выбрать коммерческое предложение">
+          <input type="file" accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document" hidden>
+          <div class="dropzone__top">
+            <div class="dropzone__icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M5 7h14M5 12h14M5 17h9"/>
+                <path d="M17.5 15.5v4M15.5 17.5h4"/>
+              </svg>
+            </div>
+            <div class="dropzone__content">
+              <span class="dropzone__title">Коммерческое предложение</span>
+              <span class="dropzone__hint">.docx · все программы и их стоимость</span>
+            </div>
+          </div>
+          <div class="dropzone__file" hidden>
+            <span class="file-badge">DOCX</span>
+            <span class="file-name"></span>
+            <span class="file-size"></span>
+            <button type="button" class="file-remove" aria-label="Убрать файл" title="Убрать файл">×</button>
+          </div>
+          <span class="dropzone__choose">Выбрать файл</span>
+        </div>
+
+        <div class="dropzone" data-key="listeners" tabindex="0" role="button" aria-label="Выбрать заявку Приложение ОТ">
+          <input type="file" accept=".xlsx,.xls,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel" hidden>
+          <div class="dropzone__top">
+            <div class="dropzone__icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="4" y="4" width="16" height="16" rx="2.2"/>
+                <path d="M4 9.5h16M9.5 9.5V20M4 15h16"/>
+              </svg>
+            </div>
+            <div class="dropzone__content">
+              <span class="dropzone__title">Заявка «Приложение ОТ»</span>
+              <span class="dropzone__hint">.xlsx · ФИО, паспорт, СНИЛС, дата рождения и программа</span>
+            </div>
+          </div>
+          <div class="dropzone__file" hidden>
+            <span class="file-badge">XLSX</span>
+            <span class="file-name"></span>
+            <span class="file-size"></span>
+            <button type="button" class="file-remove" aria-label="Убрать файл" title="Убрать файл">×</button>
+          </div>
+          <span class="dropzone__choose">Выбрать файл</span>
+        </div>
+      </div>
+
+      <div class="outcome-hint">
+        <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 3.5 5 6.5v5.3c0 4.2 2.8 7.4 7 9.2 4.2-1.8 7-5 7-9.2V6.5l-7-3Z"/>
+          <path d="m9.2 12.1 1.9 1.9 3.7-3.9"/>
+        </svg>
+        <p><strong>Что будет в результате:</strong> готовые договоры .docx с подставленными данными слушателя, программой и суммой. Скачать можно по одному или архивом ZIP.</p>
+      </div>
+
+      <div class="status-line" id="uploadStatus" role="status" aria-live="polite"></div>
+    </section>
+
+    <section class="card is-hidden" id="configSection">
+      <div class="section-head">
+        <span class="step-badge">2</span>
+        <div>
+          <h2>Проверьте данные</h2>
+          <p>Номер и дата договора подставлены из шаблона — при необходимости измените их.</p>
+        </div>
+      </div>
+
+      <div class="config-grid">
+        <label class="field">
+          <span class="field__label">Номер первого договора</span>
+          <input type="text" id="contractNumber" autocomplete="off" spellcheck="false" placeholder="ФЛ-2026-0088">
+        </label>
+        <label class="field">
+          <span class="field__label">Дата договора</span>
+          <input type="text" id="contractDate" autocomplete="off" spellcheck="false" placeholder="ДД.ММ.ГГГГ" inputmode="numeric">
+          <span class="field__error" id="dateError" hidden>Укажите дату в формате ДД.ММ.ГГГГ</span>
+        </label>
+        <div class="config-note">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="9"/>
+            <path d="M12 11v5.5M12 7.7v.3"/>
+          </svg>
+          <span>Если слушателей несколько, номера договоров увеличатся на 1 по порядку.</span>
+        </div>
+      </div>
+
+      <div class="stats-row" id="statsRow"></div>
+
+      <div class="preview-head">
+        <div>
+          <h3>Слушатели из заявки</h3>
+          <p class="preview-sub">Отметьте нужные строки. Программу из КП можно поменять прямо в таблице.</p>
+        </div>
+        <label class="check-all">
+          <input type="checkbox" id="selectAll" checked>
+          <span>Выбрать всех</span>
+        </label>
+      </div>
+
+      <div class="table-wrap">
+        <table class="listeners-table">
+          <thead>
+            <tr>
+              <th class="col-check" aria-label="Выбор"></th>
+              <th class="col-row">Строка</th>
+              <th>ФИО</th>
+              <th>Дата рождения</th>
+              <th class="col-program">Программа из КП</th>
+              <th class="col-price">Стоимость</th>
+            </tr>
+          </thead>
+          <tbody id="listenersBody"></tbody>
+        </table>
+      </div>
+
+      <div class="error-banner is-hidden" id="errorBanner" role="alert"></div>
+
+      <div class="actions-row">
+        <button type="button" class="btn btn--primary" id="generateBtn">
+          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 4v11M7.5 10.5 12 15l4.5-4.5"/>
+            <path d="M5 19.5h14"/>
+          </svg>
+          <span>Сформировать договоры</span>
+        </button>
+        <span class="action-hint" id="actionHint"></span>
+      </div>
+    </section>
+
+    <section class="card is-hidden" id="resultSection">
+      <div class="section-head">
+        <span class="step-badge step-badge--ready">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="m5.5 12.5 4.2 4.2L18.7 7.5"/>
+          </svg>
+        </span>
+        <div>
+          <h2>Договоры готовы</h2>
+          <p>Скачайте каждый документ отдельно или все одним ZIP-архивом. Файлы хранятся только в памяти этой вкладки.</p>
+        </div>
+      </div>
+
+      <div class="result-list" id="resultList"></div>
+
+      <div class="actions-row actions-row--wrap">
+        <button type="button" class="btn btn--primary" id="downloadAllBtn">
+          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 3v11M7.5 10 12 14.5 16.5 10"/>
+            <path d="M5 19.5h14"/>
+          </svg>
+          <span>Скачать все ZIP</span>
+        </button>
+        <button type="button" class="btn btn--ghost" id="resetBtn">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M4 7h16M9 7V4.5h6V7M7 7l.8 12.5h8.4L17 7"/>
+          </svg>
+          <span>Очистить данные</span>
+        </button>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer__inner">
+      <span>Договоры для физлиц · работает в браузере</span>
+      <span>Без загрузки на сервер и без хранения данных</span>
+    </div>
+  </footer>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script src="./vendor/jszip.min.js"></script>
+  <script src="./vendor/xlsx.full.min.js"></script>
+  <script src="./contract-core.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>

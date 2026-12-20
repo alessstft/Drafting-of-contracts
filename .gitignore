@@ -1,0 +1,11 @@
+﻿# Результаты и файлы с персональными данными — не коммитим в GitHub
+output/
+*.docx
+*.xlsx
+*.xls
+*.pdf
+*.zip
+
+# Python
+__pycache__/
+*.pyc
