@@ -363,7 +363,11 @@
   function matchProgram(programs, query) {
     const result = matchProgramResult(programs, query);
     if (!result.program) {
-      const lines = result.candidates.map(p => `  • ${p.fullName} — ${formatMoneyPlain(p.price)} руб.`).join('\n');
+      const lines = result.candidates.map(p => {
+        const hasPrice = p.price !== null && p.price !== '' && p.price !== undefined && Number.isFinite(Number(p.price));
+        const priceText = hasPrice ? `${formatMoneyPlain(p.price)} руб.` : 'стоимость не указана';
+        return `  • ${p.fullName} — ${priceText}`;
+      }).join('\n');
       if (lines) {
         throw new ContractFillError(
           `Программа «${query}» не найдена однозначно в КП. Подходящие варианты:\n${lines}\n` +
@@ -587,10 +591,26 @@
     const file = zip.file('word/document.xml');
     if (!file) throw new ContractFillError('В шаблоне не найден word/document.xml');
     const doc = parseXml(await file.async('string'));
-    return {
-      number: extractTemplateNumberFromDoc(doc),
-      date: extractTemplateDateFromDoc(doc)
-    };
+    const issues = [];
+    let number = '';
+    let date = null;
+    try {
+      number = extractTemplateNumberFromDoc(doc);
+    } catch (e) {
+      issues.push({
+        source: 'Шаблон',
+        message: 'В шаблоне не удалось определить номер договора — укажите его вручную или он будет пропущен.'
+      });
+    }
+    try {
+      date = extractTemplateDateFromDoc(doc);
+    } catch (e) {
+      issues.push({
+        source: 'Шаблон',
+        message: 'В шаблоне не удалось определить дату договора — укажите её вручную или она будет пропущена.'
+      });
+    }
+    return { number, date, issues };
   }
 
   // -----------------------------------------------------------------------
@@ -602,6 +622,8 @@
     const file = zip.file('word/document.xml');
     if (!file) throw new ContractFillError('В КП не найден word/document.xml');
     const doc = parseXml(await file.async('string'));
+    const issues = [];
+    const programs = [];
     const tables = byTag(doc, 'tbl');
     let table = null;
     for (const t of tables) {
@@ -613,9 +635,15 @@
         break;
       }
     }
-    if (!table) throw new ContractFillError('В файле КП не найдена таблица программ');
+    if (!table) {
+      issues.push({
+        source: 'КП',
+        message: 'В файле КП не найдена таблица программ — список программ пуст, данные о программах и стоимости будут пропущены.'
+      });
+      programs.issues = issues;
+      return programs;
+    }
 
-    const programs = [];
     const rows = tableRows(table);
     for (let i = 1; i < rows.length; i++) {
       const cells = rows[i];
@@ -624,15 +652,41 @@
       const shortName = cellText(cells[1]).replace(/\s+/g, ' ').trim();
       const fullName = cellText(cells[2]).replace(/\s+/g, ' ').trim();
       let priceRaw = cellText(cells[3]).replace(/\u00a0/g, ' ').replace(/\s+/g, '').trim();
-      if (!fullName || !/\d/.test(priceRaw)) continue;
-      priceRaw = priceRaw.replace(',', '.');
+      if (!fullName && !priceRaw) continue;
+      if (!fullName) {
+        issues.push({
+          source: 'КП',
+          message: `Строка ${i + 1} таблицы КП: не указано наименование программы — строка пропущена.`
+        });
+        continue;
+      }
+      if (!/\d/.test(priceRaw)) {
+        issues.push({
+          source: 'КП',
+          message: `Строка ${i + 1} таблицы КП («${fullName}»): не указана стоимость — программа загружена без стоимости, в договоре стоимость будет пропущена.`
+        });
+        programs.push({ number, shortName, fullName, price: null });
+        continue;
+      }
+      priceRaw = priceRaw.replace(',', '.').replace(/[^\d.]/g, '');
       const price = Number(priceRaw);
       if (!Number.isFinite(price)) {
-        throw new ContractFillError(`Не удалось разобрать стоимость программы «${fullName}»: ${priceRaw}`);
+        issues.push({
+          source: 'КП',
+          message: `Строка ${i + 1} таблицы КП («${fullName}»): не удалось разобрать стоимость «${priceRaw}» — программа загружена без стоимости, в договоре стоимость будет пропущена.`
+        });
+        programs.push({ number, shortName, fullName, price: null });
+        continue;
       }
       programs.push({ number, shortName, fullName, price });
     }
-    if (!programs.length) throw new ContractFillError('В файле КП не найдено ни одной программы');
+    if (!programs.length) {
+      issues.push({
+        source: 'КП',
+        message: 'В файле КП не найдено ни одной программы — данные о программах и стоимости будут пропущены.'
+      });
+    }
+    programs.issues = issues;
     return programs;
   }
 
@@ -689,7 +743,6 @@
 
   function parsePassport(raw) {
     const text = String(raw || '').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
-    if (!text) throw new ContractFillError('Не заполнены паспортные данные');
 
     let mSeries = text.match(/сери[яю]\s*[:№]?\s*(\d{4})/i);
     let mNumber = text.match(/№\s*(\d{6})/);
@@ -710,9 +763,6 @@
     } else if (mNumber) {
       number = mNumber[1];
     }
-    if (!series || !number) {
-      throw new ContractFillError(`Не удалось выделить серию и номер паспорта из: «${raw}»`);
-    }
 
     const mIssue = text.match(/(?:выдан[а]?)?\s*(\d{1,2}\.\d{1,2}\.\d{4})/i);
     const issueDate = mIssue
@@ -724,13 +774,13 @@
     if (code && !code.includes('-') && code.length === 6) code = code.slice(0, 3) + '-' + code.slice(3);
 
     let issuedBy = '';
-    if (mIssue) {
+    if (text && mIssue) {
       const end = mCode ? mCode.index : text.length;
       issuedBy = text
         .slice(mIssue.index + mIssue[0].length, end)
         .replace(/^[\s,;.]+|[\s,;.]+$/g, '');
     }
-    if (!issuedBy) {
+    if (!issuedBy && text) {
       const mIssued = text.match(/выдан[а]?\s+(.+?)(?=,?\s*код\s+подразделени|$)/i);
       if (mIssued) issuedBy = mIssued[1].replace(/^[\s,;.]+|[\s,;.]+$/g, '');
     }
@@ -741,14 +791,31 @@
       issuedBy,
       issueDate,
       departmentCode: code,
-      get seriesAndNumber() { return `серия ${this.series} № ${this.number}`; }
+      get seriesAndNumber() {
+        const parts = [];
+        if (this.series) parts.push(`серия ${this.series}`);
+        if (this.number) parts.push(`№ ${this.number}`);
+        return parts.join(' ');
+      }
     };
   }
 
   function parseListenersFromXlsx(arrayBuffer, sheetName) {
+    const issues = [];
     const wb = XLSX.read(new Uint8Array(arrayBuffer), { type: 'array', cellNF: true, cellDates: false });
-    const ws = sheetName && wb.Sheets[sheetName] ? wb.Sheets[sheetName] : wb.Sheets[wb.SheetNames[0]];
-    if (!ws) throw new ContractFillError('В файле заявки нет листов');
+    const chosenSheetName = sheetName && wb.Sheets[sheetName] ? sheetName : wb.SheetNames[0];
+    const ws = chosenSheetName ? wb.Sheets[chosenSheetName] : null;
+    const result = {
+      listeners: [],
+      programNames: [],
+      sheetNames: wb.SheetNames || [],
+      sheetName: chosenSheetName || null,
+      issues
+    };
+    if (!ws) {
+      issues.push({ source: 'Заявка', message: 'В файле заявки нет листов — слушатели не загружены.' });
+      return result;
+    }
 
     const range = ws['!ref'] ? XLSX.utils.decode_range(ws['!ref']) : { s: { r: 0, c: 0 }, e: { r: 0, c: 0 } };
     const maxRow = range.e.r + 1;
@@ -772,23 +839,26 @@
 
     let headerRow = null;
     for (let r = 1; r <= Math.min(maxRow, 30); r++) {
+      let hints = 0;
+      let hasFio = false;
       for (let c = 1; c <= maxCol; c++) {
         const text = stringAt(r, c).toLowerCase();
-        if (text === 'фио') {
-          // Проверяем, что в этой же строке есть «Дата рождения».
-          for (let c2 = 1; c2 <= maxCol; c2++) {
-            if (stringAt(r, c2).toLowerCase().includes('дата рождения')) {
-              headerRow = r;
-              break;
-            }
-          }
-          if (headerRow) break;
-        }
+        if (!text) continue;
+        if (text === 'фио' || text.startsWith('фио ')) hasFio = true;
+        if (text.includes('фио')) hints++;
+        if (text.includes('дата рождения')) hints++;
+        if (text.includes('снилс')) hints++;
+        if (text.includes('паспортные данные')) hints++;
+        if (text.includes('программа')) hints++;
       }
-      if (headerRow) break;
+      if (hasFio || hints >= 2) {
+        headerRow = r;
+        break;
+      }
     }
     if (!headerRow) {
-      throw new ContractFillError('В заявке не найдена строка заголовков (ФИО / Дата рождения)');
+      issues.push({ source: 'Заявка', message: 'В заявке не найдена строка заголовков (ФИО / Дата рождения) — слушатели не загружены.' });
+      return result;
     }
 
     const headers = {};
@@ -813,8 +883,21 @@
     const cCheck = findColumn('дата проверки знаний');
     const cPassport = findColumn('паспортные данные');
     const cEmail = findColumn('эл. почта', 'электронная почта', 'email');
-    if (!cFio || !cProgram || !cPassport) {
-      throw new ContractFillError('В заявке не найдены обязательные колонки: ФИО, программа, паспортные данные');
+
+    const requiredColumns = [
+      { title: 'ФИО', col: cFio },
+      { title: 'Дата рождения', col: cBirth },
+      { title: 'СНИЛС', col: cSnils },
+      { title: 'Паспортные данные', col: cPassport },
+      { title: 'Программа', col: cProgram }
+    ];
+    for (const item of requiredColumns) {
+      if (!item.col) {
+        issues.push({
+          source: 'Заявка',
+          message: `В заявке не найдена колонка «${item.title}» — эти данные будут пропущены в договоре.`
+        });
+      }
     }
 
     let orgName = '';
@@ -827,37 +910,54 @@
     }
 
     const listeners = [];
+    const contractFieldCols = [cFio, cBirth, cSnils, cProgram, cPassport].filter(Boolean);
     for (let r = headerRow + 1; r <= maxRow; r++) {
-      const fioRaw = valueAt(r, cFio);
-      if (fioRaw == null || !String(fioRaw).trim()) continue;
-      const fullName = String(fioRaw).replace(/\s+/g, ' ').trim();
-      const programRaw = stringAt(r, cProgram);
-      if (!programRaw) {
-        throw new ContractFillError(`Строка ${r}: не выбрана программа для ${fullName}`);
-      }
-      const passportRaw = valueAt(r, cPassport);
+      const hasAnyData = contractFieldCols.some(col => {
+        const v = valueAt(r, col);
+        return v != null && String(v).trim() !== '';
+      });
+      if (!hasAnyData) continue;
+
+      const fioRaw = cFio ? valueAt(r, cFio) : null;
+      const fullName = fioRaw == null ? '' : String(fioRaw).replace(/\s+/g, ' ').trim();
+      const programRaw = cProgram ? stringAt(r, cProgram) : '';
+      const passportRaw = cPassport ? valueAt(r, cPassport) : null;
       const passport = parsePassport(passportRaw);
-      const birthDate = formatDateValue(cellAt(r, cBirth));
-      const snils = formatSnilsCell(cellAt(r, cSnils));
-      if (!birthDate) throw new ContractFillError(`Строка ${r}: не заполнена дата рождения`);
-      if (!snils) throw new ContractFillError(`Строка ${r}: не заполнен СНИЛС`);
+      const birthDate = cBirth ? formatDateValue(cellAt(r, cBirth)) : '';
+      const snils = cSnils ? formatSnilsCell(cellAt(r, cSnils)) : '';
+
+      const missing = [];
+      if (!fullName) missing.push('ФИО');
+      if (!birthDate) missing.push('дата рождения');
+      if (!snils) missing.push('СНИЛС');
+      if (!passport.series || !passport.number || !passport.issuedBy || !passport.issueDate || !passport.departmentCode) {
+        missing.push('паспортные данные');
+      }
+      if (!programRaw) missing.push('программа');
+      if (missing.length) {
+        const who = fullName ? ` (${fullName})` : '';
+        issues.push({
+          source: 'Заявка',
+          message: `Строка ${r} заявки${who}: не хватает данных — ${missing.join(', ')}.`
+        });
+      }
 
       listeners.push({
         rowNumber: r,
         fullName,
         birthDate,
         snils,
-        position: stringAt(r, cPosition),
+        position: cPosition ? stringAt(r, cPosition) : '',
         programRaw,
-        knowledgeCheckDate: formatDateValue(cellAt(r, cCheck)),
+        knowledgeCheckDate: cCheck ? formatDateValue(cellAt(r, cCheck)) : '',
         passport,
-        email: stringAt(r, cEmail),
+        email: cEmail ? stringAt(r, cEmail) : '',
         organization: orgName,
         organizationInn: orgInn
       });
     }
     if (!listeners.length) {
-      throw new ContractFillError('В заявке не найдено ни одного заполненного слушателя');
+      issues.push({ source: 'Заявка', message: 'В заявке не найдено ни одного заполненного слушателя.' });
     }
 
     // Собираем список программ из заявки: из выбранных значений слушателей
@@ -894,11 +994,11 @@
       const targetSheet = wb.Sheets[nameSheet];
       if (!targetSheet) continue;
       try {
-        const range = XLSX.utils.decode_range(m[3].replace(/\$/g, ''));
-        const rStart = Math.max(range.s.r, 0);
-        const rEnd = Math.min(range.e.r, 5000);
-        const cStart = Math.max(range.s.c, 0);
-        const cEnd = Math.min(range.e.c, 100);
+        const nameRange = XLSX.utils.decode_range(m[3].replace(/\$/g, ''));
+        const rStart = Math.max(nameRange.s.r, 0);
+        const rEnd = Math.min(nameRange.e.r, 5000);
+        const cStart = Math.max(nameRange.s.c, 0);
+        const cEnd = Math.min(nameRange.e.c, 100);
         for (let r = rStart; r <= rEnd; r++) {
           for (let c = cStart; c <= cEnd; c++) {
             const cell = targetSheet[XLSX.utils.encode_cell({ r, c })];
@@ -908,12 +1008,9 @@
       } catch (e) { /* некорректный диапазон пропускаем */ }
     }
 
-    return {
-      listeners,
-      programNames,
-      sheetNames: wb.SheetNames,
-      sheetName: sheetName && wb.Sheets[sheetName] ? sheetName : wb.SheetNames[0]
-    };
+    result.listeners = listeners;
+    result.programNames = programNames;
+    return result;
   }
 
   // -----------------------------------------------------------------------
@@ -939,6 +1036,7 @@
   }
 
   function incrementContractNumber(number, offset) {
+    if (!number) return '';
     if (!offset) return number;
     const m = String(number).match(/(\d+)$/);
     if (!m) return `${number}-${offset + 1}`;
@@ -958,14 +1056,30 @@
 
   async function fillContractDocx(templateArrayBuffer, listener, programsInput, options) {
     const opts = Object.assign({
-      contractNumber: '',
-      contractDate: null,
+      contractNumber: undefined,
+      contractDate: undefined,
       keepHighlights: false,
-      outputType: 'blob'
+      outputType: 'blob',
+      returnReport: false
     }, options || {});
 
-    let programs = Array.isArray(programsInput) ? programsInput.filter(Boolean) : [programsInput];
-    if (!programs.length) throw new ContractFillError('Не выбрана ни одна программа');
+    const programs = (Array.isArray(programsInput) ? programsInput : [programsInput]).filter(Boolean);
+    const listenerData = listener || {};
+    const fullName = String(listenerData.fullName || '').trim();
+    const hasFullName = Boolean(fullName);
+    const birthDate = String(listenerData.birthDate || '').trim();
+    const snils = String(listenerData.snils || '').trim();
+    const passport = listenerData.passport || {};
+    const rowNumber = listenerData.rowNumber || null;
+    const rowRef = rowNumber ? `в заявке, строка ${rowNumber},` : 'в заявке';
+
+    const report = { skipped: [] };
+    function addSkip(clause, data, reason) {
+      report.skipped.push({ clause, data, reason });
+    }
+
+    const hasPrice = program => program && program.price !== '' && program.price != null &&
+      Number.isFinite(Number(program.price));
 
     const zip = await JSZip.loadAsync(templateArrayBuffer);
     const file = zip.file('word/document.xml');
@@ -973,71 +1087,182 @@
     const xmlText = await file.async('string');
     const doc = parseXml(xmlText);
 
-    const contractNumber = opts.contractNumber || extractTemplateNumberFromDoc(doc);
-    const contractDate = opts.contractDate || extractTemplateDateFromDoc(doc);
-    const genitiveFio = fioGenitive(listener.fullName);
-    const sig = signatureName(listener.fullName);
-    const totalKopecks = programs.reduce((sum, p) => sum + toKopecksNumber(p.price), 0);
-    const totalAmount = totalKopecks / 100;
-    const phrase = amountPhrase(totalAmount);
-    const dateDotted = formatDateDotted(contractDate);
-    const dateLong = formatDateLong(contractDate);
+    let templateNumber = '';
+    let templateDate = null;
+    try { templateNumber = extractTemplateNumberFromDoc(doc); } catch (e) { /* нет данных в шаблоне */ }
+    try { templateDate = extractTemplateDateFromDoc(doc); } catch (e) { /* нет данных в шаблоне */ }
+
+    const hasOwn = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
+    const contractNumber = hasOwn(opts, 'contractNumber')
+      ? String(opts.contractNumber == null ? '' : opts.contractNumber).trim()
+      : templateNumber;
+    let contractDate = hasOwn(opts, 'contractDate') ? opts.contractDate : templateDate;
+    if (!contractDate || !Number.isFinite(Number(contractDate.day)) ||
+        !Number.isFinite(Number(contractDate.month)) || !Number.isFinite(Number(contractDate.year))) {
+      contractDate = null;
+    }
+    const hasContractDate = Boolean(contractDate);
+
+    let genitiveFio = '';
+    let sig = '';
+    if (hasFullName) {
+      try { genitiveFio = fioGenitive(fullName); } catch (e) { genitiveFio = fullName; }
+      try { sig = signatureName(fullName); } catch (e) { sig = fullName; }
+    }
+
+    const totalAvailable = programs.length > 0 && programs.every(hasPrice);
+    const totalKopecks = totalAvailable
+      ? programs.reduce((sum, p) => sum + toKopecksNumber(p.price), 0)
+      : 0;
+    const phrase = totalAvailable ? amountPhrase(totalKopecks / 100) : '';
+    const dateDotted = hasContractDate ? formatDateDotted(contractDate) : '';
+    const dateLong = hasContractDate ? formatDateLong(contractDate) : '';
 
     // 1. Заголовок: номер договора.
     {
-      const p = findParagraph(doc, t => t.trim().startsWith('ДОГОВОР №'), 'заголовок договора');
-      const text = getParagraphText(p);
-      const m = text.match(/ДОГОВОР\s*№\s*(\S+)/d);
-      if (!m) throw new ContractFillError('Не удалось найти номер договора в заголовке');
-      const [s, e] = m.indices[1];
-      replaceRange(p, s, e, contractNumber);
+      let titleReason = '';
+      try {
+        const p = findParagraph(doc, t => t.trim().startsWith('ДОГОВОР №'), 'заголовок договора');
+        const text = getParagraphText(p);
+        const m = text.match(/ДОГОВОР\s*№\s*(\S+)/d);
+        if (!m) {
+          titleReason = 'в шаблоне не найден номер в строке «ДОГОВОР №»';
+        } else {
+          replaceRange(p, m.indices[1][0], m.indices[1][1], contractNumber);
+          if (!contractNumber) {
+            titleReason = hasOwn(opts, 'contractNumber') ? 'номер не указан' : 'номер не найден в шаблоне';
+          }
+        }
+      } catch (e) {
+        titleReason = 'в шаблоне не найден заголовок «ДОГОВОР №»';
+      }
+      if (titleReason) {
+        if (titleReason.startsWith('в шаблоне') && !contractNumber) {
+          titleReason += hasOwn(opts, 'contractNumber')
+            ? '; номер не указан'
+            : '; номер не найден в шаблоне';
+        }
+        addSkip('Заголовок договора (номер)', 'Номер договора', titleReason);
+      }
     }
 
     // 2. Дата договора в шапке.
     {
-      const p = findParagraph(
-        doc,
-        t => t.includes('Санкт-Петербург') && /\d{1,2}\.\d{2}\.\d{4}/.test(t),
-        'строка с датой договора'
-      );
-      const text = getParagraphText(p);
-      const m = text.match(/\d{1,2}\.\d{2}\.\d{4}/d);
-      replaceRange(p, m.indices[0][0], m.indices[0][1], dateDotted);
+      let dateReason = '';
+      try {
+        const p = findParagraph(
+          doc,
+          t => t.includes('Санкт-Петербург') && /\d{1,2}\.\d{2}\.\d{4}/.test(t),
+          'строка с датой договора'
+        );
+        const text = getParagraphText(p);
+        const m = text.match(/\d{1,2}\.\d{2}\.\d{4}/d);
+        if (!m) {
+          dateReason = 'в шаблоне не найден шаблон даты';
+        } else {
+          replaceRange(p, m.indices[0][0], m.indices[0][1], dateDotted);
+          if (!hasContractDate) {
+            dateReason = hasOwn(opts, 'contractDate') ? 'дата не указана' : 'дата не найдена в шаблоне';
+          }
+        }
+      } catch (e) {
+        dateReason = 'в шаблоне не найдена строка «Санкт-Петербург … дата»';
+        if (!hasContractDate && hasOwn(opts, 'contractDate')) dateReason += '; дата не указана';
+      }
+      if (dateReason) addSkip('Шапка договора (дата)', 'Дата договора', dateReason);
     }
 
     // 3. Преамбула: ФИО заказчика в родительном падеже.
     {
-      const p = findParagraph(doc, t => t.includes('заключили настоящий Договор'), 'преамбула договора');
-      const text = getParagraphText(p);
-      const m = text.match(/(Устава,\s*и\s+)(.+?)(\s+именуемое\s+в\s+дальнейшем)/d);
-      if (!m) throw new ContractFillError(`Не удалось найти ФИО заказчика в преамбуле: «${text}»`);
-      const [s, e] = m.indices[2];
-      replaceRange(p, s, e, genitiveFio);
+      let preambleReason = '';
+      try {
+        const p = findParagraph(doc, t => t.includes('заключили настоящий Договор'), 'преамбула договора');
+        const text = getParagraphText(p);
+        const m = text.match(/(Устава,\s*и\s+)(.+?)(\s+именуемое\s+в\s+дальнейшем)/d);
+        if (!m) {
+          preambleReason = 'в шаблоне не найден текст для подстановки ФИО';
+        } else {
+          replaceRange(p, m.indices[2][0], m.indices[2][1], genitiveFio);
+          if (!hasFullName) preambleReason = `${rowRef} не заполнено ФИО`;
+        }
+      } catch (e) {
+        preambleReason = 'в шаблоне не найден абзац преамбулы';
+      }
+      if (preambleReason) {
+        let reason = preambleReason;
+        if (!hasFullName && !reason.includes('не заполнено ФИО')) {
+          reason += `; ${rowRef} не заполнено ФИО`;
+        }
+        addSkip('Преамбула договора (ФИО заказчика)', 'ФИО заказчика', reason);
+      }
     }
 
     // 4. Пункт 4.1: цена договора.
     {
-      const p = findParagraph(
-        doc,
-        t => t.trim().startsWith('4.1.') && t.includes('Цена договора составляет'),
-        'пункт 4.1'
-      );
-      const text = getParagraphText(p);
-      const m = text.match(/(4\.1\.\s*Цена договора составляет\s+)(.+?)\s*$/d);
-      if (!m) throw new ContractFillError(`Не удалось разобрать пункт 4.1: «${text}»`);
-      const [s, e] = m.indices[2];
-      replaceRange(p, s, e, phrase);
+      let template41Reason = '';
+      try {
+        const p = findParagraph(
+          doc,
+          t => t.trim().startsWith('4.1.') && t.includes('Цена договора составляет'),
+          'пункт 4.1'
+        );
+        const text = getParagraphText(p);
+        const m = text.match(/(4\.1\.\s*Цена договора составляет\s+)(.+?)\s*$/d);
+        if (!m) {
+          template41Reason = 'в шаблоне не найден шаблон пункта 4.1';
+        } else {
+          replaceRange(p, m.indices[2][0], m.indices[2][1], phrase);
+        }
+      } catch (e) {
+        template41Reason = 'в шаблоне не найден пункт 4.1';
+      }
+      if (template41Reason || !totalAvailable) {
+        const parts = [];
+        if (template41Reason) parts.push(template41Reason);
+        if (!totalAvailable) {
+          parts.push(programs.length ? 'в КП не указана стоимость одной из программ' : 'не выбрана программа для обучения');
+        }
+        addSkip('Пункт 4.1 «Цена договора»', 'Стоимость обучения', parts.join('; '));
+      }
     }
 
     // 5. Приложение № 1: номер и дата договора.
     {
-      const p = findParagraph(doc, t => t.includes('к Договору №') && t.includes('от'), 'шапка приложения № 1');
-      const text = getParagraphText(p);
-      const m = text.match(/(к\s+Договору\s*№\s*)(\S+)(\s+от\s+)(.+?)(\s+г\.?)\s*$/d);
-      if (!m) throw new ContractFillError(`Не удалось разобрать шапку приложения № 1: «${text}»`);
-      // Справа налево, чтобы не сбить смещения.
-      replaceRange(p, m.indices[4][0], m.indices[4][1], dateLong);
-      replaceRange(p, m.indices[2][0], m.indices[2][1], contractNumber);
+      let appendixHeaderTemplateMissing = false;
+      try {
+        const p = findParagraph(doc, t => t.includes('к Договору №') && t.includes('от'), 'шапка приложения № 1');
+        const text = getParagraphText(p);
+        const m = text.match(/(к\s+Договору\s*№\s*)(\S+)(\s+от\s+)(.+?)(\s+г\.?)\s*$/d);
+        if (!m) {
+          appendixHeaderTemplateMissing = true;
+          addSkip('Шапка Приложения № 1 (номер и дата договора)', 'Номер и дата договора', 'в шаблоне не найден шаблон шапки приложения № 1');
+        } else {
+          // Справа налево, чтобы не сбить смещения.
+          replaceRange(p, m.indices[4][0], m.indices[4][1], dateLong);
+          replaceRange(p, m.indices[2][0], m.indices[2][1], contractNumber);
+        }
+      } catch (e) {
+        appendixHeaderTemplateMissing = true;
+        addSkip('Шапка Приложения № 1 (номер и дата договора)', 'Номер и дата договора', 'в шаблоне не найдена шапка приложения № 1');
+      }
+      if (!contractNumber) {
+        addSkip(
+          'Шапка Приложения № 1 (номер договора)',
+          'Номер договора',
+          appendixHeaderTemplateMissing && !hasOwn(opts, 'contractNumber')
+            ? 'номер не найден в шаблоне'
+            : 'номер не указан'
+        );
+      }
+      if (!hasContractDate) {
+        addSkip(
+          'Шапка Приложения № 1 (дата договора)',
+          'Дата договора',
+          appendixHeaderTemplateMissing && !hasOwn(opts, 'contractDate')
+            ? 'дата не найдена в шаблоне'
+            : 'дата не указана'
+        );
+      }
     }
 
     // 6. Реквизиты сторон.
@@ -1054,61 +1279,158 @@
         }
       }
     }
-    if (!reqTable) throw new ContractFillError('В шаблоне не найдена таблица «Адреса и реквизиты сторон»');
-
-    {
+    if (!reqTable) {
+      addSkip('Реквизиты сторон (таблица)', 'ФИО, паспорт, СНИЛС, дата рождения', 'в шаблоне не найдена таблица «Адреса и реквизиты сторон»');
+    } else {
       const customerCell = reqTable.rows[0][1];
-      let paras = byTag(customerCell, 'p');
-      const labelIdx = paras.findIndex(p => getParagraphText(p).trim().startsWith('Заказчик:'));
-      if (labelIdx === -1) throw new ContractFillError('В таблице реквизитов не найден блок «Заказчик:»');
-      const fioPara = paras.slice(labelIdx + 1).find(p => {
-        const t = getParagraphText(p).trim();
-        return t && !KNOWN_LABELS.some(lbl => t.startsWith(lbl));
-      });
-      if (!fioPara) throw new ContractFillError('В реквизитах заказчика не найден абзац с ФИО');
-      setParagraphText(fioPara, listener.fullName);
-
-      const passport = listener.passport;
-      paras = byTag(customerCell, 'p');
-      let idx = 0;
-      while (idx < paras.length) {
-        const p = paras[idx];
-        const stripped = getParagraphText(p).trimStart();
-        if (stripped.startsWith('Серия и номер:')) {
-          setValueAfterLabel(p, 'Серия и номер:', ' ' + passport.seriesAndNumber);
-        } else if (stripped.startsWith('Кем выдан:')) {
-          setValueAfterLabel(p, 'Кем выдан:', ' ' + passport.issuedBy);
-          if (idx + 1 < paras.length) {
-            const nxt = paras[idx + 1];
-            const nxtText = getParagraphText(nxt).trim();
-            if (nxtText && !KNOWN_LABELS.some(lbl => nxtText.startsWith(lbl))) {
-              removeElement(nxt);
-              paras.splice(idx + 1, 1);
+      if (!customerCell) {
+        addSkip('Реквизиты сторон (блок заказчика)', 'ФИО, паспорт, СНИЛС, дата рождения', 'в шаблоне не найден блок «Заказчик»');
+      } else {
+        let paras = byTag(customerCell, 'p');
+        const labelIdx = paras.findIndex(p => getParagraphText(p).trim().startsWith('Заказчик:'));
+        if (labelIdx === -1) {
+          addSkip('Реквизиты сторон — ФИО заказчика', 'ФИО заказчика', 'в таблице реквизитов не найден блок «Заказчик:»');
+        } else {
+          const fioPara = paras.slice(labelIdx + 1).find(p => {
+            const t = getParagraphText(p).trim();
+            return t && !KNOWN_LABELS.some(lbl => t.startsWith(lbl));
+          });
+          if (!fioPara) {
+            addSkip('Реквизиты сторон — ФИО заказчика', 'ФИО заказчика', 'в реквизитах заказчика не найден абзац с ФИО');
+          } else {
+            try { setParagraphText(fioPara, fullName); } catch (e) {
+              addSkip('Реквизиты сторон — ФИО заказчика', 'ФИО заказчика', 'в шаблоне не удалось заменить ФИО');
+            }
+            if (!hasFullName) {
+              addSkip('Реквизиты сторон — ФИО заказчика', 'ФИО заказчика', `${rowRef} не заполнено ФИО`);
             }
           }
-        } else if (stripped.startsWith('Дата выдачи:')) {
-          setValueAfterLabel(p, 'Дата выдачи:', ' ' + passport.issueDate);
-        } else if (stripped.startsWith('Код подразделения')) {
-          setValueAfterLabel(p, 'Код подразделения', ' ' + passport.departmentCode);
-        } else if (stripped.startsWith('СНИЛС')) {
-          setValueAfterLabel(p, 'СНИЛС', ' ' + listener.snils);
-        } else if (stripped.startsWith('Дата рождения:')) {
-          setValueAfterLabel(p, 'Дата рождения:', ' ' + listener.birthDate);
         }
-        idx++;
-      }
 
-      // Подпись заказчика в таблице реквизитов.
-      if (reqTable.rows.length > 1 && reqTable.rows[1].length > 1) {
-        for (const p of byTag(reqTable.rows[1][1], 'p')) {
-          const text = getParagraphText(p);
-          if (text.includes('/')) {
-            const m = text.match(/(\/[^/]*?)([А-ЯЁ]\.\s*[А-ЯЁ]\.\s*[А-ЯЁ][а-яёА-ЯЁ-]+)(\s*\/)/du);
-            if (m) {
-              replaceRange(p, m.indices[2][0], m.indices[2][1], sig);
-              break;
+        const pSeries = String(passport.series || '').trim();
+        const pNumber = String(passport.number || '').trim();
+        const pSeriesNumber = [
+          pSeries ? `серия ${pSeries}` : '',
+          pNumber ? `№ ${pNumber}` : ''
+        ].filter(Boolean).join(' ');
+        const pIssuedBy = String(passport.issuedBy || '').trim();
+        const pIssueDate = String(passport.issueDate || '').trim();
+        const pCode = String(passport.departmentCode || '').trim();
+
+        const seen = {
+          series: false, issuedBy: false, issueDate: false,
+          code: false, snils: false, birth: false
+        };
+        paras = byTag(customerCell, 'p');
+        let idx = 0;
+        while (idx < paras.length) {
+          const p = paras[idx];
+          const stripped = getParagraphText(p).trimStart();
+          try {
+            if (stripped.startsWith('Серия и номер:')) {
+              seen.series = true;
+              setValueAfterLabel(p, 'Серия и номер:', pSeriesNumber ? ' ' + pSeriesNumber : ' ');
+            } else if (stripped.startsWith('Кем выдан:')) {
+              seen.issuedBy = true;
+              setValueAfterLabel(p, 'Кем выдан:', pIssuedBy ? ' ' + pIssuedBy : ' ');
+              if (idx + 1 < paras.length) {
+                const nxt = paras[idx + 1];
+                const nxtText = getParagraphText(nxt).trim();
+                if (nxtText && !KNOWN_LABELS.some(lbl => nxtText.startsWith(lbl))) {
+                  removeElement(nxt);
+                  paras.splice(idx + 1, 1);
+                }
+              }
+            } else if (stripped.startsWith('Дата выдачи:')) {
+              seen.issueDate = true;
+              setValueAfterLabel(p, 'Дата выдачи:', pIssueDate ? ' ' + pIssueDate : ' ');
+            } else if (stripped.startsWith('Код подразделения')) {
+              seen.code = true;
+              setValueAfterLabel(p, 'Код подразделения', pCode ? ' ' + pCode : ' ');
+            } else if (stripped.startsWith('СНИЛС')) {
+              seen.snils = true;
+              setValueAfterLabel(p, 'СНИЛС', snils ? ' ' + snils : ' ');
+            } else if (stripped.startsWith('Дата рождения:')) {
+              seen.birth = true;
+              setValueAfterLabel(p, 'Дата рождения:', birthDate ? ' ' + birthDate : ' ');
+            }
+          } catch (e) {
+            addSkip('Реквизиты сторон', 'Данные заказчика', 'в шаблоне не удалось заменить строку реквизитов');
+          }
+          idx++;
+        }
+
+        const reqChecks = [
+          {
+            key: 'series', value: Boolean(pSeries && pNumber),
+            clause: 'Реквизиты сторон — «Серия и номер»', data: 'Серия и номер паспорта',
+            templateLabel: 'Серия и номер:',
+            missingReason: !pSeries && !pNumber
+              ? 'не заполнены серия и номер паспорта'
+              : (!pSeries ? 'не указана серия паспорта' : 'не указан номер паспорта')
+          },
+          {
+            key: 'issuedBy', value: Boolean(pIssuedBy),
+            clause: 'Реквизиты сторон — «Кем выдан»', data: 'Кем выдан паспорт',
+            templateLabel: 'Кем выдан:', missingReason: 'не заполнено поле «Кем выдан» паспорта'
+          },
+          {
+            key: 'issueDate', value: Boolean(pIssueDate),
+            clause: 'Реквизиты сторон — «Дата выдачи»', data: 'Дата выдачи паспорта',
+            templateLabel: 'Дата выдачи:', missingReason: 'не заполнена дата выдачи паспорта'
+          },
+          {
+            key: 'code', value: Boolean(pCode),
+            clause: 'Реквизиты сторон — «Код подразделения»', data: 'Код подразделения',
+            templateLabel: 'Код подразделения', missingReason: 'не указан код подразделения'
+          },
+          {
+            key: 'snils', value: Boolean(snils),
+            clause: 'Реквизиты сторон — «СНИЛС»', data: 'СНИЛС',
+            templateLabel: 'СНИЛС', missingReason: 'не заполнен СНИЛС'
+          },
+          {
+            key: 'birth', value: Boolean(birthDate),
+            clause: 'Реквизиты сторон — «Дата рождения»', data: 'Дата рождения',
+            templateLabel: 'Дата рождения:', missingReason: 'не заполнена дата рождения'
+          }
+        ];
+        for (const check of reqChecks) {
+          if (!seen[check.key]) {
+            let reason = `в шаблоне не найдена строка «${check.templateLabel}»`;
+            if (!check.value) reason += `; ${rowRef} ${check.missingReason}`;
+            addSkip(check.clause, check.data, reason);
+          } else if (!check.value) {
+            addSkip(check.clause, check.data, `${rowRef} ${check.missingReason}`);
+          }
+        }
+
+        // Подпись заказчика в таблице реквизитов.
+        if (reqTable.rows.length > 1 && reqTable.rows[1].length > 1) {
+          let sigFound = false;
+          for (const p of byTag(reqTable.rows[1][1], 'p')) {
+            const text = getParagraphText(p);
+            if (text.includes('/')) {
+              const m = text.match(/(\/[^/]*?)([А-ЯЁ]\.\s*[А-ЯЁ]\.\s*[А-ЯЁ][а-яёА-ЯЁ-]+)(\s*\/)/du);
+              if (m) {
+                try {
+                  replaceRange(p, m.indices[2][0], m.indices[2][1], sig);
+                  sigFound = true;
+                } catch (e) {
+                  addSkip('Реквизиты сторон — подпись заказчика', 'ФИО (инициалы)', 'в шаблоне не удалось заменить подпись');
+                  sigFound = true;
+                }
+                break;
+              }
             }
           }
+          if (!hasFullName) {
+            addSkip('Реквизиты сторон — подпись заказчика', 'ФИО (инициалы)', `${rowRef} не заполнено ФИО`);
+          } else if (!sigFound) {
+            addSkip('Реквизиты сторон — подпись заказчика', 'ФИО (инициалы)', 'в шаблоне не найдена подпись заказчика');
+          }
+        } else {
+          addSkip('Реквизиты сторон — подпись заказчика', 'ФИО (инициалы)', 'в шаблоне не найден блок подписи заказчика');
         }
       }
     }
@@ -1125,9 +1447,9 @@
         }
       }
     }
-    if (!calcTable) throw new ContractFillError('В шаблоне не найдена таблица «Расчет стоимости договора»');
-
-    {
+    if (!calcTable) {
+      addSkip('Приложение № 1 — таблица «Расчет стоимости договора»', 'Программы и стоимость', 'в шаблоне не найдена таблица расчёта стоимости договора');
+    } else {
       let dataRowIdx = -1;
       for (let ri = 2; ri < calcTable.rows.length; ri++) {
         const cells = calcTable.rows[ri];
@@ -1137,58 +1459,140 @@
           break;
         }
       }
-      if (dataRowIdx === -1) throw new ContractFillError('В таблице расчёта стоимости не найдена строка с программой');
-
-      // Если программ несколько — клонируем строку программы нужное число раз
-      // и вставляем перед строкой «Итого».
-      const trs = childrenByTag(calcTable.table, 'tr');
-      const dataTr = trs[dataRowIdx];
-      let totalTr = null;
-      for (const tr of trs) {
-        for (const cell of childrenByTag(tr, 'tc')) {
-          for (const p of byTag(cell, 'p')) {
-            if (getParagraphText(p).trim().startsWith('Итого:')) { totalTr = tr; break; }
+      if (dataRowIdx === -1) {
+        addSkip('Приложение № 1, строки программ', 'Программы и стоимость', 'в таблице расчёта стоимости не найдена строка с программой');
+      } else {
+        const trs = childrenByTag(calcTable.table, 'tr');
+        const dataTr = trs[dataRowIdx];
+        let totalTr = null;
+        for (const tr of trs) {
+          for (const cell of childrenByTag(tr, 'tc')) {
+            for (const p of byTag(cell, 'p')) {
+              if (getParagraphText(p).trim().startsWith('Итого:')) { totalTr = tr; break; }
+            }
+            if (totalTr) break;
           }
           if (totalTr) break;
         }
-        if (totalTr) break;
-      }
-      if (!totalTr) throw new ContractFillError('В таблице расчёта стоимости не найдена строка «Итого»');
-      for (let i = 1; i < programs.length; i++) {
-        totalTr.parentNode.insertBefore(dataTr.cloneNode(true), totalTr);
-      }
 
-      const rowsAfter = tableRows(calcTable.table);
-      for (let i = 0; i < programs.length; i++) {
-        const program = programs[i];
-        const row = rowsAfter[dataRowIdx + i];
-        if (!row || row.length < 5) continue;
-        const costPlain = formatMoneyPlain(program.price);
-        const values = [String(i + 1), program.fullName, costPlain, '1', costPlain];
-        for (let c = 0; c < 5; c++) {
-          const paras = byTag(row[c], 'p');
-          if (!paras.length) continue;
-          setParagraphText(paras[0], values[c]);
-          for (let pi = 1; pi < paras.length; pi++) setParagraphText(paras[pi], '');
+        if (programs.length > 1 && totalTr) {
+          for (let i = 1; i < programs.length; i++) {
+            totalTr.parentNode.insertBefore(dataTr.cloneNode(true), totalTr);
+          }
         }
-      }
 
-      // Строка «Итого».
-      let totalPara = null;
-      for (const r of tableRows(calcTable.table)) {
-        for (const cell of r) {
-          for (const p of byTag(cell, 'p')) {
-            if (getParagraphText(p).trim().startsWith('Итого:')) { totalPara = p; break; }
+        const rowsAfter = tableRows(calcTable.table);
+
+        function clearRow(row) {
+          if (!row || row.length < 5) return;
+          for (let c = 0; c < 5; c++) {
+            const paras = byTag(row[c], 'p');
+            if (!paras.length) continue;
+            try {
+              setParagraphText(paras[0], '');
+              for (let pi = 1; pi < paras.length; pi++) setParagraphText(paras[pi], '');
+            } catch (e) { /* пропускаем пустую ячейку */ }
+          }
+        }
+
+        if (!programs.length) {
+          clearRow(rowsAfter[dataRowIdx]);
+          addSkip('Приложение № 1, строка 1 (программа)', 'Программа и стоимость', 'не выбрана ни одна программа');
+        } else {
+          for (let i = 0; i < programs.length; i++) {
+            const row = rowsAfter[dataRowIdx + i];
+            if (i > 0 && !totalTr) {
+              addSkip(
+                `Приложение № 1, строка ${i + 1} (программа)`,
+                'Программа и стоимость',
+                'в шаблоне не найдена строка «Итого» для добавления строки программы'
+              );
+              continue;
+            }
+            if (!row || row.length < 5) {
+              addSkip(
+                `Приложение № 1, строка ${i + 1} (программа)`,
+                'Программа и стоимость',
+                'в шаблоне не найдена строка таблицы для программы'
+              );
+              continue;
+            }
+            const program = programs[i];
+            const programName = String(program.fullName || program.shortName || '').trim();
+            const priceOk = hasPrice(program);
+            const costPlain = priceOk ? formatMoneyPlain(Number(program.price)) : '';
+            const values = [String(i + 1), programName, costPlain, '1', costPlain];
+            if (!programName) {
+              addSkip(
+                `Приложение № 1, строка ${i + 1} (программа)`,
+                'Наименование программы',
+                'в КП не указано наименование программы'
+              );
+            }
+            if (!priceOk) {
+              addSkip(
+                `Приложение № 1, строка ${i + 1} (программа)`,
+                `Стоимость обучения${programName ? ` («${programName}»)` : ''}`,
+                'в КП не указана стоимость программы'
+              );
+            }
+            for (let c = 0; c < 5; c++) {
+              const paras = byTag(row[c], 'p');
+              if (!paras.length) continue;
+              try {
+                setParagraphText(paras[0], values[c]);
+                for (let pi = 1; pi < paras.length; pi++) setParagraphText(paras[pi], '');
+              } catch (e) {
+                addSkip(
+                  `Приложение № 1, строка ${i + 1} (программа)`,
+                  'Значение в таблице',
+                  'в шаблоне не удалось заменить текст ячейки'
+                );
+              }
+            }
+          }
+        }
+
+        // Строка «Итого».
+        let totalPara = null;
+        for (const r of tableRows(calcTable.table)) {
+          for (const cell of r) {
+            for (const p of byTag(cell, 'p')) {
+              if (getParagraphText(p).trim().startsWith('Итого:')) { totalPara = p; break; }
+            }
+            if (totalPara) break;
           }
           if (totalPara) break;
         }
-        if (totalPara) break;
+        if (!totalPara) {
+          addSkip(
+            'Приложение № 1, строка «Итого»',
+            'Итоговая стоимость',
+            'в таблице расчёта стоимости не найдена строка «Итого»' +
+              (!totalAvailable ? `; ${programs.length ? 'в КП не указана стоимость одной из программ' : 'не выбрана ни одна программа'}` : '')
+          );
+        } else {
+          const totalText = getParagraphText(totalPara);
+          const m = totalText.match(/(Итого:.*?составляет\s+)(.+?)(\.?)\s*$/d);
+          if (!m) {
+            addSkip('Приложение № 1, строка «Итого»', 'Итоговая стоимость', 'в шаблоне не найден шаблон строки «Итого»');
+          } else {
+            try {
+              const endIdx = phrase ? m.indices[2][1] : totalText.length;
+              replaceRange(totalPara, m.indices[2][0], endIdx, phrase);
+            } catch (e) {
+              addSkip('Приложение № 1, строка «Итого»', 'Итоговая стоимость', 'в шаблоне не удалось заменить строку «Итого»');
+            }
+            if (!totalAvailable) {
+              addSkip(
+                'Приложение № 1, строка «Итого»',
+                'Итоговая стоимость',
+                programs.length ? 'в КП не указана стоимость одной из программ' : 'не выбрана ни одна программа'
+              );
+            }
+          }
+        }
       }
-      if (!totalPara) throw new ContractFillError('В таблице расчёта стоимости не найдена строка «Итого»');
-      const totalText = getParagraphText(totalPara);
-      const m = totalText.match(/(Итого:.*?составляет\s+)(.+?)(\.?)\s*$/d);
-      if (!m) throw new ContractFillError(`Не удалось разобрать строку «Итого»: «${totalText}»`);
-      replaceRange(totalPara, m.indices[2][0], m.indices[2][1], phrase);
     }
 
     // 8. Подпись в приложении.
@@ -1200,39 +1604,68 @@
         break;
       }
     }
-    if (!signTable) throw new ContractFillError('В шаблоне не найдена таблица подписей приложения');
-
-    {
+    if (!signTable) {
+      addSkip('Приложение № 1 — подпись заказчика', 'ФИО заказчика', 'в шаблоне не найдена таблица подписей приложения');
+    } else {
       const signCell = signTable.rows[0][1];
-      let nameSet = false;
-      for (const p of byTag(signCell, 'p')) {
-        const text = getParagraphText(p).trim();
-        if (!text) continue;
-        if (text.includes('/')) {
-          const m = getParagraphText(p).match(/(\/[^/]*?)([А-ЯЁ]\.\s*[А-ЯЁ]\.\s*[А-ЯЁ][а-яёА-ЯЁ-]+)(\s*\/)/du);
-          if (m) replaceRange(p, m.indices[2][0], m.indices[2][1], sig);
-        } else if (!nameSet && !text.includes('Директор') && !text.includes('М.П.')) {
-          setParagraphText(p, listener.fullName);
-          nameSet = true;
+      if (!signCell) {
+        addSkip('Приложение № 1 — подпись заказчика', 'ФИО заказчика', 'в шаблоне не найден блок подписи заказчика');
+      } else {
+        let nameSet = false;
+        let sigSet = false;
+        for (const p of byTag(signCell, 'p')) {
+          const text = getParagraphText(p).trim();
+          if (!text) continue;
+          try {
+            if (text.includes('/')) {
+              const m = getParagraphText(p).match(/(\/[^/]*?)([А-ЯЁ]\.\s*[А-ЯЁ]\.\s*[А-ЯЁ][а-яёА-ЯЁ-]+)(\s*\/)/du);
+              if (m) {
+                replaceRange(p, m.indices[2][0], m.indices[2][1], sig);
+                sigSet = true;
+              }
+            } else if (!nameSet && !text.includes('Директор') && !text.includes('М.П.')) {
+              setParagraphText(p, fullName);
+              nameSet = true;
+            }
+          } catch (e) {
+            addSkip('Приложение № 1 — подпись заказчика', 'ФИО заказчика', 'в шаблоне не удалось заменить данные подписи');
+          }
+        }
+        if (!hasFullName) {
+          addSkip('Приложение № 1 — подпись заказчика', 'ФИО заказчика', `${rowRef} не заполнено ФИО`);
+        } else if (!nameSet && !sigSet) {
+          addSkip('Приложение № 1 — подпись заказчика', 'ФИО заказчика', 'в шаблоне не найден блок подписи заказчика');
         }
       }
+    }
+
+    if (opts.missingProgramSlots > 0 && programs.length > 0) {
+      addSkip(
+        'Приложение № 1, строки программ',
+        'Программа',
+        `не заполнена одна из добавленных строк программы (${opts.missingProgramSlots})`
+      );
     }
 
     if (!opts.keepHighlights) removeAllHighlights(doc);
 
     zip.file('word/document.xml', serializeXml(doc));
-    return zip.generateAsync({
+    const blob = await zip.generateAsync({
       type: opts.outputType || 'blob',
       mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
       compression: 'DEFLATE',
       compressionOptions: { level: 6 }
     });
+    if (opts.returnReport) return { blob, report };
+    return blob;
   }
 
   function buildOutputFilename(contractNumber, fullName) {
-    const safeName = String(fullName).replace(/[\\/:*?"<>|]+/g, '').trim();
-    const safeNumber = String(contractNumber).replace(/[\\/:*?"<>|]+/g, '').trim();
-    return `Договор № ${safeNumber} ${safeName}.docx`;
+    const safeName = String(fullName || '').replace(/[\\/:*?"<>|]+/g, '').replace(/\s+/g, ' ').trim();
+    const safeNumber = String(contractNumber || '').replace(/[\\/:*?"<>|]+/g, '').trim();
+    const numberPart = safeNumber ? ` № ${safeNumber}` : '';
+    const namePart = safeName ? ` ${safeName}` : '';
+    return `Договор${numberPart}${namePart}.docx`;
   }
 
   return {

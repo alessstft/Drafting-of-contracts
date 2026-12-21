@@ -733,6 +733,45 @@ tr.has-warning .program-select {
   white-space: pre-line;
 }
 
+.issues-banner,
+.missing-report {
+  margin-bottom: 16px;
+  padding: 11px 13px;
+  border-radius: 10px;
+  background: var(--amber-soft);
+  border: 1px solid #fde68a;
+  color: #78350f;
+  font-size: 12px;
+}
+
+.issues-banner strong,
+.missing-report__title {
+  display: block;
+  margin-bottom: 5px;
+  color: #92400e;
+  font-weight: 600;
+}
+
+.issues-banner ul,
+.missing-report ul {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.missing-report__contract + .missing-report__contract {
+  margin-top: 10px;
+  padding-top: 9px;
+  border-top: 1px solid #fde68a;
+}
+
+.missing-report__head {
+  margin-bottom: 3px;
+  font-weight: 600;
+}
+
 .actions-row {
   display: flex;
   align-items: center;

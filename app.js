@@ -33,6 +33,7 @@
     listeners: null,
     sheetNames: [],
     sheetName: null,
+    loadIssues: [],
     rows: [],
     results: [],
     busy: false
@@ -49,12 +50,14 @@
   const contractDateInput = document.getElementById('contractDate');
   const dateError = document.getElementById('dateError');
   const statsRow = document.getElementById('statsRow');
+  const issuesBanner = document.getElementById('issuesBanner');
   const listenersBody = document.getElementById('listenersBody');
   const selectAllCheckbox = document.getElementById('selectAll');
   const generateBtn = document.getElementById('generateBtn');
   const actionHint = document.getElementById('actionHint');
   const errorBanner = document.getElementById('errorBanner');
   const resultList = document.getElementById('resultList');
+  const missingReport = document.getElementById('missingReport');
   const downloadAllBtn = document.getElementById('downloadAllBtn');
   const resetBtn = document.getElementById('resetBtn');
   const toast = document.getElementById('toast');
@@ -122,6 +125,10 @@
     }
     state.results = [];
     resultList.innerHTML = '';
+    if (missingReport) {
+      missingReport.innerHTML = '';
+      missingReport.classList.add('is-hidden');
+    }
     resultSection.classList.add('is-hidden');
   }
 
@@ -140,6 +147,7 @@
     state.listeners = null;
     state.sheetNames = [];
     state.sheetName = null;
+    state.loadIssues = [];
     state.rows = [];
     contractNumberInput.value = '';
     contractDateInput.value = '';
@@ -147,6 +155,10 @@
     contractDateInput.classList.remove('is-invalid');
     dateError.hidden = true;
     statsRow.innerHTML = '';
+    if (issuesBanner) {
+      issuesBanner.innerHTML = '';
+      issuesBanner.classList.add('is-hidden');
+    }
     listenersBody.innerHTML = '';
     setErrorBanner('');
     setUploadStatus('');
@@ -213,9 +225,14 @@
       state.listeners = listenerData.listeners;
       state.sheetNames = listenerData.sheetNames;
       state.sheetName = listenerData.sheetName;
+      state.loadIssues = [
+        ...(info.issues || []),
+        ...((programs && programs.issues) || []),
+        ...(listenerData.issues || [])
+      ];
 
-      contractNumberInput.value = info.number;
-      contractDateInput.value = Core.formatDateDotted(info.date);
+      contractNumberInput.value = info.number || '';
+      contractDateInput.value = info.date ? Core.formatDateDotted(info.date) : '';
       contractNumberInput.classList.remove('is-invalid');
       contractDateInput.classList.remove('is-invalid');
       dateError.hidden = true;
@@ -226,14 +243,19 @@
           listener,
           entries: [{
             program: match.program,
-            rawQuery: match.program ? null : listener.programRaw
+            rawQuery: match.program ? null : (listener.programRaw || null)
           }],
           selected: true
         };
       });
 
       renderConfig();
-      setUploadStatus(`Файлы прочитаны: программ в КП — ${programs.length}, слушателей в заявке — ${listenerData.listeners.length}.`);
+      const issueNote = state.loadIssues.length
+        ? ' Некоторых данных не хватает — они будут пропущены при формировании, подробности ниже.'
+        : '';
+      setUploadStatus(
+        `Файлы прочитаны: программ в КП — ${programs.length}, слушателей в заявке — ${listenerData.listeners.length}.${issueNote}`
+      );
       configSection.classList.remove('is-hidden');
       updateGenerateState();
     } catch (error) {
@@ -267,25 +289,76 @@
       statsRow.appendChild(span);
     }
 
+    renderIssuesBanner();
     renderListenersRows();
+  }
+
+  function renderIssuesBanner() {
+    if (!issuesBanner) return;
+    issuesBanner.innerHTML = '';
+    if (!state.loadIssues.length) {
+      issuesBanner.classList.add('is-hidden');
+      return;
+    }
+    const title = document.createElement('strong');
+    title.textContent = 'Файлы загружены, но некоторых данных не хватает:';
+    const list = document.createElement('ul');
+    for (const issue of state.loadIssues) {
+      const text = typeof issue === 'string' ? issue : (issue && issue.message) || '';
+      if (!text) continue;
+      const li = document.createElement('li');
+      li.textContent = text;
+      list.appendChild(li);
+    }
+    issuesBanner.appendChild(title);
+    issuesBanner.appendChild(list);
+    issuesBanner.classList.remove('is-hidden');
   }
 
   function programKey(program) {
     return program ? program.number + '|' + program.fullName : '';
   }
 
+  function hasValidPrice(program) {
+    return Boolean(program) &&
+      program.price !== null && program.price !== '' && program.price !== undefined &&
+      Number.isFinite(Number(program.price));
+  }
+
   function rowNeedsChoice(row) {
     return row.entries.some(entry => !entry.program);
   }
 
-  function rowTotalPrice(row) {
-    if (!row.entries.length) return null;
+  function rowPriceInfo(row) {
     let totalKopecks = 0;
+    let hasAny = false;
+    let missing = false;
     for (const entry of row.entries) {
-      if (!entry.program) return null;
-      totalKopecks += Math.round(Number(entry.program.price) * 100);
+      if (hasValidPrice(entry.program)) {
+        hasAny = true;
+        totalKopecks += Math.round(Number(entry.program.price) * 100);
+      } else {
+        missing = true;
+      }
     }
-    return totalKopecks / 100;
+    return {
+      total: hasAny ? totalKopecks / 100 : null,
+      hasAny,
+      missing
+    };
+  }
+
+  function listenerHasMissingData(listener) {
+    if (!listener) return true;
+    const passport = listener.passport || {};
+    return !String(listener.fullName || '').trim() ||
+      !String(listener.birthDate || '').trim() ||
+      !String(listener.snils || '').trim() ||
+      !String(passport.series || '').trim() ||
+      !String(passport.number || '').trim() ||
+      !String(passport.issuedBy || '').trim() ||
+      !String(passport.issueDate || '').trim() ||
+      !String(passport.departmentCode || '').trim();
   }
 
   function appendProgramOptions(select, row, currentEntry) {
@@ -307,7 +380,10 @@
       const option = document.createElement('option');
       option.value = String(programIndex);
       const shortPrefix = program.shortName ? program.shortName + ' · ' : '';
-      option.textContent = `${shortPrefix}${program.fullName} — ${Core.formatMoneyPlain(program.price)} руб.`;
+      const priceText = hasValidPrice(program)
+        ? `${Core.formatMoneyPlain(program.price)} руб.`
+        : 'стоимость не указана';
+      option.textContent = `${shortPrefix}${program.fullName} — ${priceText}`;
       option.disabled = usedByOthers.has(programKey(program));
       return option;
     }
@@ -445,12 +521,18 @@
       const note = document.createElement('span');
       note.className = 'program-note';
       const unresolvedWithQuery = row.entries.find(entry => !entry.program && entry.rawQuery);
+      const selectedWithoutPrice = row.entries.some(entry => entry.program && !hasValidPrice(entry.program));
       if (unresolvedWithQuery) {
         note.hidden = false;
-        note.textContent = `В заявке: «${unresolvedWithQuery.rawQuery}» — выберите точный вариант из КП.`;
+        note.textContent = `В заявке: «${unresolvedWithQuery.rawQuery}» — выберите точный вариант из КП или данные о программе будут пропущены.`;
       } else if (rowNeedsChoice(row)) {
         note.hidden = false;
-        note.textContent = 'Выберите программу из списка.';
+        note.textContent = row.listener.programRaw
+          ? 'Выберите программу из списка — иначе данные о программе и стоимости будут пропущены.'
+          : 'В заявке не указана программа — данные о программе и стоимости будут пропущены.';
+      } else if (selectedWithoutPrice) {
+        note.hidden = false;
+        note.textContent = 'В КП не указана стоимость программы — стоимость и итог будут пропущены.';
       } else {
         note.hidden = true;
       }
@@ -460,12 +542,16 @@
       // Стоимость (сумма по всем программам слушателя)
       const priceCell = document.createElement('td');
       priceCell.className = 'price-cell';
-      const total = rowTotalPrice(row);
-      priceCell.textContent = total !== null ? Core.formatMoneyPlain(total) + ' ₽' : '—';
-      if (total !== null && row.entries.length > 1) {
+      const priceInfo = rowPriceInfo(row);
+      priceCell.textContent = priceInfo.total !== null ? Core.formatMoneyPlain(priceInfo.total) + ' ₽' : '—';
+      if (priceInfo.total !== null && row.entries.length > 1) {
         priceCell.title = row.entries
+          .filter(entry => hasValidPrice(entry.program))
           .map(entry => Core.formatMoneyPlain(entry.program.price))
           .join(' + ');
+      }
+      if (priceInfo.missing) {
+        priceCell.title = (priceCell.title ? priceCell.title + '. ' : '') + 'Не по всем программам выбрана стоимость.';
       }
       tr.appendChild(priceCell);
 
@@ -486,24 +572,23 @@
     selectAllCheckbox.indeterminate = selectedCount > 0 && selectedCount < state.rows.length;
   }
 
-  function getValidDate() {
+  function getDateState() {
     const raw = contractDateInput.value.trim();
-    if (!raw) return { ok: false, date: null };
+    if (!raw) return { ok: true, empty: true, date: null };
     try {
-      return { ok: true, date: Core.parseCliDate(raw) };
+      return { ok: true, empty: false, date: Core.parseCliDate(raw) };
     } catch (e) {
-      return { ok: false, date: null };
+      return { ok: false, empty: false, date: null };
     }
   }
 
   function updateGenerateState() {
     if (state.busy) return;
-    const numberOk = contractNumberInput.value.trim().length > 0;
-    const dateCheck = getValidDate();
+    const number = contractNumberInput.value.trim();
+    const dateCheck = getDateState();
     const selectedRows = state.rows.filter(r => r.selected);
-    const noProgram = selectedRows.some(r => rowNeedsChoice(r));
 
-    contractNumberInput.classList.toggle('is-invalid', !numberOk);
+    contractNumberInput.classList.remove('is-invalid');
     contractDateInput.classList.toggle('is-invalid', !dateCheck.ok);
     dateError.hidden = dateCheck.ok;
 
@@ -515,25 +600,30 @@
     } else if (!selectedRows.length) {
       enabled = false;
       hint = 'Отметьте хотя бы одного слушателя';
-    } else if (!numberOk) {
-      enabled = false;
-      hint = 'Укажите номер договора';
     } else if (!dateCheck.ok) {
       enabled = false;
       hint = 'Исправьте дату договора';
-    } else if (noProgram) {
-      enabled = false;
-      hint = 'Выберите программу для отмеченных слушателей';
     } else {
       const count = selectedRows.length;
       const word = count === 1 ? 'договор' : count < 5 ? 'договора' : 'договоров';
       let totalKopecks = 0;
+      let hasPriced = false;
+      let hasMissing = !number || !dateCheck.date;
       for (const row of selectedRows) {
+        if (listenerHasMissingData(row.listener)) hasMissing = true;
         for (const entry of row.entries) {
-          totalKopecks += Math.round(Number(entry.program.price) * 100);
+          if (hasValidPrice(entry.program)) {
+            hasPriced = true;
+            totalKopecks += Math.round(Number(entry.program.price) * 100);
+          } else {
+            hasMissing = true;
+          }
         }
       }
-      hint = `Будет сформировано: ${count} ${word} · сумма ${Core.formatMoneyPlain(totalKopecks / 100)} ₽`;
+      const parts = [`Будет сформировано: ${count} ${word}`];
+      if (hasPriced) parts.push(`сумма ${Core.formatMoneyPlain(totalKopecks / 100)} ₽`);
+      if (hasMissing) parts.push('часть данных отсутствует — эти пункты будут пропущены и указаны в отчёте');
+      hint = parts.join(' · ');
     }
 
     generateBtn.disabled = !enabled;
@@ -542,14 +632,14 @@
 
   async function generateContracts() {
     if (state.busy) return;
-    const dateCheck = getValidDate();
+    const dateCheck = getDateState();
     const baseNumber = contractNumberInput.value.trim();
-    if (!dateCheck.ok || !baseNumber) {
+    if (!dateCheck.ok) {
       updateGenerateState();
       return;
     }
     const selectedRows = state.rows.filter(r => r.selected);
-    if (!selectedRows.length || selectedRows.some(r => rowNeedsChoice(r))) {
+    if (!selectedRows.length) {
       updateGenerateState();
       return;
     }
@@ -569,12 +659,13 @@
       for (const row of selectedRows) {
         const contractNumber = Core.incrementContractNumber(baseNumber, offset);
         offset += 1;
-        const rowPrograms = row.entries.map(entry => entry.program);
-        const rowTotalKopecks = row.entries.reduce(
-          (sum, entry) => sum + Math.round(Number(entry.program.price) * 100),
-          0
-        );
-        const blob = await Core.fillContractDocx(
+        const rowPrograms = row.entries.map(entry => entry.program).filter(Boolean);
+        const pricedPrograms = rowPrograms.filter(hasValidPrice);
+        const rowTotal = rowPrograms.length > 0 && pricedPrograms.length === rowPrograms.length
+          ? pricedPrograms.reduce((sum, p) => sum + Math.round(Number(p.price) * 100), 0) / 100
+          : null;
+        const missingProgramSlots = row.entries.filter(entry => !entry.program).length;
+        const filled = await Core.fillContractDocx(
           state.buffers.template,
           row.listener,
           rowPrograms,
@@ -582,9 +673,12 @@
             contractNumber,
             contractDate: dateCheck.date,
             keepHighlights: false,
-            outputType: 'blob'
+            outputType: 'blob',
+            returnReport: true,
+            missingProgramSlots
           }
         );
+        const blob = filled.blob;
         results.push({
           blob,
           url: URL.createObjectURL(blob),
@@ -592,14 +686,20 @@
           contractNumber,
           listener: row.listener,
           programs: rowPrograms,
-          totalPrice: rowTotalKopecks / 100
+          totalPrice: rowTotal,
+          report: filled.report || { skipped: [] }
         });
       }
       state.results = results;
       renderResults();
       resultSection.classList.remove('is-hidden');
       resultSection.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      showToast(`Готово: ${results.length} ${results.length === 1 ? 'договор' : 'договора'}`);
+      const contractsWithMissing = results.filter(r => r.report && r.report.skipped.length).length;
+      showToast(
+        contractsWithMissing
+          ? `Готово: ${results.length} ${results.length === 1 ? 'договор' : 'договора'} · есть пропущенные данные`
+          : `Готово: ${results.length} ${results.length === 1 ? 'договор' : 'договора'}`
+      );
     } catch (error) {
       console.error(error);
       const message = error && error.message ? error.message : String(error);
@@ -630,12 +730,21 @@
       name.textContent = result.filename;
       const meta = document.createElement('div');
       meta.className = 'result-item__meta';
-      const dateText = Core.formatDateDotted(getValidDate().date || state.templateInfo.date);
+      const dateCheck = getDateState();
+      const dateText = dateCheck.date ? Core.formatDateDotted(dateCheck.date) : 'дата не указана';
       const programs = result.programs || [];
-      const programsSummary = programs.length === 1
-        ? programs[0].fullName
-        : `Программ: ${programs.length} (${programs.map(p => p.shortName || p.fullName).join(', ')})`;
-      meta.textContent = `№ ${result.contractNumber} от ${dateText} · ${programsSummary} · ${Core.formatMoneyPlain(result.totalPrice)} руб. · ${formatBytes(result.blob.size)}`;
+      let programsSummary;
+      if (!programs.length) {
+        programsSummary = 'программа не выбрана';
+      } else if (programs.length === 1) {
+        programsSummary = programs[0].fullName || programs[0].shortName || 'программа';
+      } else {
+        programsSummary = `Программ: ${programs.length} (${programs.map(p => p.shortName || p.fullName || '—').join(', ')})`;
+      }
+      const pricePart = result.totalPrice !== null && result.totalPrice !== undefined
+        ? ` · ${Core.formatMoneyPlain(result.totalPrice)} руб.`
+        : '';
+      meta.textContent = `№ ${result.contractNumber || 'не указан'} от ${dateText} · ${programsSummary}${pricePart} · ${formatBytes(result.blob.size)}`;
       info.appendChild(name);
       info.appendChild(meta);
       item.appendChild(info);
@@ -649,6 +758,51 @@
 
       resultList.appendChild(item);
     });
+    renderMissingReport();
+  }
+
+  function renderMissingReport() {
+    if (!missingReport) return;
+    missingReport.innerHTML = '';
+    const resultsWithMissing = state.results.filter(
+      result => result.report && Array.isArray(result.report.skipped) && result.report.skipped.length
+    );
+    if (!resultsWithMissing.length) {
+      missingReport.classList.add('is-hidden');
+      return;
+    }
+
+    const title = document.createElement('div');
+    title.className = 'missing-report__title';
+    title.textContent = 'Каких данных не хватает и в каких пунктах (строках) данные будут пропущены';
+    missingReport.appendChild(title);
+
+    for (const result of resultsWithMissing) {
+      const block = document.createElement('div');
+      block.className = 'missing-report__contract';
+
+      const head = document.createElement('div');
+      head.className = 'missing-report__head';
+      const numberText = result.contractNumber ? `№ ${result.contractNumber}` : 'без номера';
+      const nameText = result.listener && result.listener.fullName
+        ? result.listener.fullName
+        : 'ФИО не указано';
+      head.textContent = `Договор ${numberText} — ${nameText}:`;
+      block.appendChild(head);
+
+      const list = document.createElement('ul');
+      for (const skip of result.report.skipped) {
+        const li = document.createElement('li');
+        const clause = skip.clause || 'Договор';
+        const data = skip.data || 'данные';
+        const reason = skip.reason ? ` (${skip.reason})` : '';
+        li.textContent = `${clause} — не хватает данных «${data}»; данные пропущены${reason}.`;
+        list.appendChild(li);
+      }
+      block.appendChild(list);
+      missingReport.appendChild(block);
+    }
+    missingReport.classList.remove('is-hidden');
   }
 
   function triggerDownload(blob, filename) {
@@ -672,8 +826,8 @@
         zip.file(result.filename, buffer);
       }
       const zipBlob = await zip.generateAsync({ type: 'blob', compression: 'DEFLATE', compressionOptions: { level: 6 } });
-      const dateCheck = getValidDate();
-      const dateSuffix = dateCheck.ok ? '_' + Core.formatDateDotted(dateCheck.date).replace(/\./g, '-') : '';
+      const dateCheck = getDateState();
+      const dateSuffix = dateCheck.ok && dateCheck.date ? '_' + Core.formatDateDotted(dateCheck.date).replace(/\./g, '-') : '';
       triggerDownload(zipBlob, `Договоры${dateSuffix}.zip`);
       showToast('Архив с договорами скачан');
     } catch (error) {
@@ -719,6 +873,11 @@
       state.readTokens[key] += 1;
       state.files[key] = null;
       state.buffers[key] = null;
+      state.loadIssues = [];
+      if (issuesBanner) {
+        issuesBanner.innerHTML = '';
+        issuesBanner.classList.add('is-hidden');
+      }
       showFileInDropzone(key, null);
       configSection.classList.add('is-hidden');
       setErrorBanner('');
